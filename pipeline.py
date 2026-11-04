@@ -57,7 +57,6 @@ llm_architect =  ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key=
 llm_coder = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= coder_key)
 llm_debugger = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= debugger_key)
 # ── LLM setup ──────────────────────────────────────────────────────────────────
-from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
@@ -507,8 +506,7 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
     # --- Compile-check every Python file ---
     py_files = list(root.rglob("*.py"))
     if py_files:
-        relative_paths = " ".join(str(p.relative_to(root)) for p in py_files)
-        commands.append(f"python -m py_compile {relative_paths}")
+        commands.append("python -m compileall -q .")
 
     for command in commands:
         print(f"     $ {command}")

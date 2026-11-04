@@ -185,16 +185,6 @@ export default function AgentWorkspacePage() {
           </p>
         </div>
 
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white mb-1 flex items-center gap-2.5">
-            <Activity className="w-6 h-6 text-blue-400" />
-            <span>Multi-Agent Orchestration Architecture</span>
-          </h1>
-          <p className="text-xs text-zinc-400">
-            LangGraph stateful agent topology • 6 autonomous specialist nodes
-          </p>
-        </div>
-
         <div className="flex items-center gap-3">
           {/* Live Backend Status Badge */}
           <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-mono ${

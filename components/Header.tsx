@@ -27,7 +27,7 @@ export default function Header({
     }
     const sid = typeof window !== "undefined" ? localStorage.getItem("forgeai_session_id") : null;
     if (sid) {
-      window.location.href = `http://localhost:8000/api/forge/${sid}/download`;
+      window.location.href = `/api/forge/${sid}/download`;
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } else {

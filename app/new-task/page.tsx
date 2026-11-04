@@ -21,9 +21,7 @@ import {
 export default function NewTaskPage() {
   const router = useRouter();
 
-  const [promptText, setPromptText] = useState(
-    "Build a responsive authentication system using React, FastAPI, and PostgreSQL, including login, registration, protected routes, validation, and automated tests."
-  );
+  const [promptText, setPromptText] = useState("");
 
   const [selectedMode, setSelectedMode] = useState("01");
   const [targetRepo, setTargetRepo] = useState("se-browser-agent-core");
@@ -106,7 +104,7 @@ export default function NewTaskPage() {
             value={promptText}
             onChange={(e) => setPromptText(e.target.value)}
             rows={4}
-            placeholder="Describe what you want your autonomous SWE engine to build..."
+            placeholder="Type here and get your project done... (Describe what you want your autonomous SWE engine to build)"
             className="w-full rounded-2xl bg-[#090C12] border border-white/[0.08] p-4 text-xs font-mono leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-blue-500/50"
           />
 

@@ -294,28 +294,19 @@ async def forge_stream(query: str = Query(..., description="Project description"
             # Track accumulated state for building the final summary
             accumulated_state = dict(initial_state)
 
+            # Proactively notify frontend that Planner agent has started
+            emit({"type": "agent_start", "agent": "planner"})
+            emit_log("[PLANNER] Analyzing your prompt...", "primary")
+
             # ── Stream the graph node by node ─────────────────────────────
             for chunk in graph.stream(initial_state, stream_mode="updates"):
                 # chunk is a dict like {"planner_agent": {"plan": ...}}
                 for node_name, node_output in chunk.items():
-                    agent_name = NODE_AGENT_MAP.get(node_name)
-
-                    # Emit agent_start BEFORE the node runs — but since stream
-                    # yields AFTER each node completes, we emit start+complete
-                    # together. The frontend handles this fine.
-                    if agent_name:
-                        emit({"type": "agent_start", "agent": agent_name})
-
-                    # Emit the start message
-                    if node_name in NODE_START_MESSAGES:
-                        msg, color = NODE_START_MESSAGES[node_name]
-                        emit_log(msg, color)
-
                     # Merge node output into accumulated state
                     if isinstance(node_output, dict):
                         accumulated_state.update(node_output)
 
-                    # ── Emit node-specific log details ────────────────────
+                    # ── Emit node-specific log details and trigger next agent start ──
                     if node_name == "planner_agent":
                         plan = node_output.get("plan")
                         if plan:
@@ -331,6 +322,9 @@ async def forge_stream(query: str = Query(..., description="Project description"
                                     "description": plan.description,
                                 }
                             })
+                        # Proactively signal Architect start
+                        emit({"type": "agent_start", "agent": "architect"})
+                        emit_log("[ARCHITECT] Designing project structure...", "secondary")
 
                     elif node_name == "architect_agent":
                         manifest = node_output.get("manifest")
@@ -348,6 +342,9 @@ async def forge_stream(query: str = Query(..., description="Project description"
                                     "file_list": [f.path for f in manifest.files],
                                 }
                             })
+                        # Proactively signal Coder start
+                        emit({"type": "agent_start", "agent": "coder"})
+                        emit_log("[CODER] Generating code files...", "tertiary")
 
                     elif node_name == "coding_agent":
                         files = node_output.get("generated_files", [])
@@ -357,6 +354,9 @@ async def forge_stream(query: str = Query(..., description="Project description"
                             "type": "agent_complete", "agent": "coder",
                             "data": {"files_generated": len(files)}
                         })
+                        # Proactively signal Debugger start
+                        emit({"type": "agent_start", "agent": "debugger"})
+                        emit_log("[DEBUGGER] Reviewing and fixing code...", "tertiary-fixed")
 
                     elif node_name == "debugger_agent":
                         files = node_output.get("generated_files", [])
@@ -365,6 +365,9 @@ async def forge_stream(query: str = Query(..., description="Project description"
                             "type": "agent_complete", "agent": "debugger",
                             "data": {"files_reviewed": len(files)}
                         })
+                        # Proactively signal Terminal start
+                        emit({"type": "agent_start", "agent": "terminal"})
+                        emit_log("[TERMINAL] Installing dependencies & compile-checking...", "primary-fixed")
 
                     elif node_name == "save_the_project_agent":
                         project_root = node_output.get("project_root", "")
@@ -386,6 +389,9 @@ async def forge_stream(query: str = Query(..., description="Project description"
                                 "commands": terminal_result.get("executed_commands", []),
                             }
                         })
+                        # Proactively signal Browser start
+                        emit({"type": "agent_start", "agent": "browser"})
+                        emit_log("[BROWSER] Running smoke tests with Playwright...", "secondary-fixed")
 
                     elif node_name == "browser_agent_node":
                         browser_result = node_output.get("browser_result", {})

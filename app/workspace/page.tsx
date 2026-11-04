@@ -60,11 +60,8 @@ function WorkspaceCanvas() {
   const sessionIdParam = searchParams.get("session_id") || "";
 
   // Prompt & Execution State
-  const [prompt, setPrompt] = useState(
-    queryParam ||
-      "Build a responsive authentication system using React, FastAPI, and PostgreSQL, including login, registration, protected routes, validation, and automated tests."
-  );
-  const [sessionId, setSessionId] = useState<string | null>(sessionIdParam);
+  const [prompt, setPrompt] = useState(queryParam || "");
+  const [sessionId, setSessionId] = useState<string | null>(sessionIdParam || null);
   const [isRunning, setIsRunning] = useState(false);
   const [pipelineComplete, setPipelineComplete] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -80,13 +77,14 @@ function WorkspaceCanvas() {
 
   // Telemetry & Logs
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [tokenCount, setTokenCount] = useState(12400);
+  const [tokenCount, setTokenCount] = useState(0);
   const [terminalLogs, setTerminalLogs] = useState<string[]>([
     "[SYSTEM] Multi-agent orchestration engine initialized.",
     "[SYSTEM] Ready to dispatch task directives to LangGraph pipeline.",
   ]);
-  const [currentStepText, setCurrentStepText] = useState("Dessn is thinking...");
+  const [currentStepText, setCurrentStepText] = useState("Ready • Type here and get your project done");
   const terminalEndRef = useRef<HTMLDivElement>(null);
+  const eventSourceRef = useRef<EventSource | null>(null);
 
   // Canvas Viewport State (Zoom & Pan)
   const [zoom, setZoom] = useState(70);
@@ -98,41 +96,41 @@ function WorkspaceCanvas() {
   // Help Modal State
   const [showHelpModal, setShowHelpModal] = useState(false);
 
-  // 6 Agents State
+  // 6 Agents State (All connected in standby awaiting task directive)
   const [agents, setAgents] = useState<Record<string, AgentState>>({
     planner: {
-      status: "RUNNING",
-      thought: "Analyzing market & industry research trends",
+      status: "QUEUED",
+      thought: "Standby • Ready to parse prompt and generate technical spec",
       data: null,
       logs: [],
     },
     architect: {
       status: "QUEUED",
-      thought: "Designing system architecture & project manifest",
+      thought: "Standby • Ready to design system manifest and DAG file tree",
       data: null,
       logs: [],
     },
     coder: {
       status: "QUEUED",
-      thought: "Implementing responsive components & backend APIs",
+      thought: "Standby • Ready to synthesize full-stack source code",
       data: null,
       logs: [],
     },
     debugger: {
       status: "QUEUED",
-      thought: "Performing AST static analysis & self-healing verification",
+      thought: "Standby • Ready for AST static analysis and self-healing fixes",
       data: null,
       logs: [],
     },
     terminal: {
       status: "QUEUED",
-      thought: "Executing package installation & runtime checks",
+      thought: "Standby • Ready to install dependencies and compile-check",
       data: null,
       logs: [],
     },
     browser: {
       status: "QUEUED",
-      thought: "Conducting Playwright headless DOM smoke testing",
+      thought: "Standby • Ready for Playwright headless DOM smoke testing",
       data: null,
       logs: [],
     },
@@ -146,6 +144,14 @@ function WorkspaceCanvas() {
   useEffect(() => {
     terminalEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [terminalLogs]);
+
+  // Cleanup EventSource and timer on unmount
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      if (eventSourceRef.current) eventSourceRef.current.close();
+    };
+  }, []);
 
   // Load existing session if session_id is provided in URL
   useEffect(() => {
@@ -220,7 +226,11 @@ function WorkspaceCanvas() {
     }, 200);
 
     const sseUrl = `${API_BASE}/api/forge/stream?query=${encodeURIComponent(queryText)}`;
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+    }
     const eventSource = new EventSource(sseUrl);
+    eventSourceRef.current = eventSource;
 
     eventSource.onmessage = (event) => {
       try {
@@ -288,6 +298,10 @@ function WorkspaceCanvas() {
   const handleStopPipeline = () => {
     setIsRunning(false);
     if (timerRef.current) clearInterval(timerRef.current);
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
     setCurrentStepText("Agent execution stopped by operator.");
     setTerminalLogs((prev) => [...prev, "[SYSTEM] Task cancelled by user."]);
   };
@@ -405,71 +419,113 @@ function WorkspaceCanvas() {
             </filter>
           </defs>
 
-          {/* Connection 1: Planner Agent (top-left) → Central Panel */}
+          {/* Connection 1: Planner Agent (top-left) → Central Panel Textarea */}
           <path
-            d="M 590 260 C 700 260, 780 380, 860 400"
+            d="M 590 240 C 670 240, 680 360, 760 360"
             fill="none"
-            stroke={agents.planner.status === "RUNNING" ? "url(#blueGlowGrad)" : "rgba(255,255,255,0.12)"}
-            strokeWidth={agents.planner.status === "RUNNING" ? "2.5" : "1.5"}
+            className={agents.planner.status === "RUNNING" ? "connector-pulse" : ""}
+            stroke={
+              agents.planner.status === "RUNNING"
+                ? "url(#blueGlowGrad)"
+                : agents.planner.status === "DONE"
+                ? "#3b82f6"
+                : "rgba(255,255,255,0.14)"
+            }
+            strokeWidth={agents.planner.status === "RUNNING" ? "3" : "1.8"}
             filter={agents.planner.status === "RUNNING" ? "url(#glowFilter)" : undefined}
           />
-          <circle cx="590" cy="260" r="3.5" fill="#4D8EFF" />
-          <circle cx="860" cy="400" r="3" fill={agents.planner.status === "RUNNING" ? "#6AD9FF" : "rgba(255,255,255,0.3)"} />
+          <circle cx="590" cy="240" r="4" fill="#4D8EFF" />
+          <circle cx="760" cy="360" r="4.5" fill={agents.planner.status === "RUNNING" ? "#6AD9FF" : agents.planner.status === "DONE" ? "#3b82f6" : "rgba(255,255,255,0.4)"} />
 
-          {/* Connection 2: Architect Agent (top-right) → Central Panel */}
+          {/* Connection 2: Architect Agent (top-right) → Central Panel Textarea */}
           <path
-            d="M 1530 260 C 1440 260, 1420 380, 1390 400"
+            d="M 1530 240 C 1450 240, 1370 360, 1290 360"
             fill="none"
-            stroke={agents.architect.status === "RUNNING" ? "url(#cyanGlowGrad)" : "rgba(255,255,255,0.12)"}
-            strokeWidth={agents.architect.status === "RUNNING" ? "2.5" : "1.5"}
+            className={agents.architect.status === "RUNNING" ? "connector-pulse" : ""}
+            stroke={
+              agents.architect.status === "RUNNING"
+                ? "url(#cyanGlowGrad)"
+                : agents.architect.status === "DONE"
+                ? "#06b6d4"
+                : "rgba(255,255,255,0.14)"
+            }
+            strokeWidth={agents.architect.status === "RUNNING" ? "3" : "1.8"}
             filter={agents.architect.status === "RUNNING" ? "url(#glowFilter)" : undefined}
           />
-          <circle cx="1530" cy="260" r="3.5" fill="#22d3ee" />
-          <circle cx="1390" cy="400" r="3" fill={agents.architect.status === "RUNNING" ? "#67e8f9" : "rgba(255,255,255,0.3)"} />
+          <circle cx="1530" cy="240" r="4" fill="#22d3ee" />
+          <circle cx="1290" cy="360" r="4.5" fill={agents.architect.status === "RUNNING" ? "#67e8f9" : agents.architect.status === "DONE" ? "#06b6d4" : "rgba(255,255,255,0.4)"} />
 
-          {/* Connection 3: Coder Agent (right) → Central Panel */}
+          {/* Connection 3: Coder Agent (right) → Central Panel Textarea */}
           <path
-            d="M 1580 530 C 1500 500, 1430 470, 1390 450"
+            d="M 1580 510 C 1460 510, 1390 440, 1290 440"
             fill="none"
-            stroke={agents.coder.status === "RUNNING" ? "url(#emeraldGlowGrad)" : "rgba(255,255,255,0.12)"}
-            strokeWidth={agents.coder.status === "RUNNING" ? "2.5" : "1.5"}
+            className={agents.coder.status === "RUNNING" ? "connector-pulse" : ""}
+            stroke={
+              agents.coder.status === "RUNNING"
+                ? "url(#emeraldGlowGrad)"
+                : agents.coder.status === "DONE"
+                ? "#10b981"
+                : "rgba(255,255,255,0.14)"
+            }
+            strokeWidth={agents.coder.status === "RUNNING" ? "3" : "1.8"}
             filter={agents.coder.status === "RUNNING" ? "url(#glowFilter)" : undefined}
           />
-          <circle cx="1580" cy="530" r="3.5" fill="#34d399" />
-          <circle cx="1390" cy="450" r="3" fill={agents.coder.status === "RUNNING" ? "#6ee7b7" : "rgba(255,255,255,0.3)"} />
+          <circle cx="1580" cy="510" r="4" fill="#34d399" />
+          <circle cx="1290" cy="440" r="4.5" fill={agents.coder.status === "RUNNING" ? "#6ee7b7" : agents.coder.status === "DONE" ? "#10b981" : "rgba(255,255,255,0.4)"} />
 
-          {/* Connection 4: Debugger Agent (bottom-right) → Central Panel */}
+          {/* Connection 4: Debugger Agent (bottom-right) → Central Panel Textarea */}
           <path
-            d="M 1480 760 C 1400 700, 1350 580, 1300 530"
+            d="M 1380 780 C 1340 700, 1330 570, 1290 520"
             fill="none"
-            stroke={agents.debugger.status === "RUNNING" ? "url(#violetGlowGrad)" : "rgba(255,255,255,0.12)"}
-            strokeWidth={agents.debugger.status === "RUNNING" ? "2.5" : "1.5"}
+            className={agents.debugger.status === "RUNNING" ? "connector-pulse" : ""}
+            stroke={
+              agents.debugger.status === "RUNNING"
+                ? "url(#violetGlowGrad)"
+                : agents.debugger.status === "DONE"
+                ? "#8b5cf6"
+                : "rgba(255,255,255,0.14)"
+            }
+            strokeWidth={agents.debugger.status === "RUNNING" ? "3" : "1.8"}
             filter={agents.debugger.status === "RUNNING" ? "url(#glowFilter)" : undefined}
           />
-          <circle cx="1480" cy="760" r="3.5" fill="#8b5cf6" />
-          <circle cx="1300" cy="530" r="3" fill={agents.debugger.status === "RUNNING" ? "#a78bfa" : "rgba(255,255,255,0.3)"} />
+          <circle cx="1380" cy="780" r="4" fill="#8b5cf6" />
+          <circle cx="1290" cy="520" r="4.5" fill={agents.debugger.status === "RUNNING" ? "#a78bfa" : agents.debugger.status === "DONE" ? "#8b5cf6" : "rgba(255,255,255,0.4)"} />
 
-          {/* Connection 5: Terminal Agent (bottom-left) → Central Panel */}
+          {/* Connection 5: Terminal Agent (bottom-left) → Central Panel Textarea */}
           <path
-            d="M 620 760 C 720 700, 840 580, 940 530"
+            d="M 690 780 C 730 700, 720 570, 760 520"
             fill="none"
-            stroke={agents.terminal.status === "RUNNING" ? "url(#amberGlowGrad)" : "rgba(255,255,255,0.12)"}
-            strokeWidth={agents.terminal.status === "RUNNING" ? "2.5" : "1.5"}
+            className={agents.terminal.status === "RUNNING" ? "connector-pulse" : ""}
+            stroke={
+              agents.terminal.status === "RUNNING"
+                ? "url(#amberGlowGrad)"
+                : agents.terminal.status === "DONE"
+                ? "#f59e0b"
+                : "rgba(255,255,255,0.14)"
+            }
+            strokeWidth={agents.terminal.status === "RUNNING" ? "3" : "1.8"}
             filter={agents.terminal.status === "RUNNING" ? "url(#glowFilter)" : undefined}
           />
-          <circle cx="620" cy="760" r="3.5" fill="#f59e0b" />
-          <circle cx="940" cy="530" r="3" fill={agents.terminal.status === "RUNNING" ? "#fbbf24" : "rgba(255,255,255,0.3)"} />
+          <circle cx="690" cy="780" r="4" fill="#f59e0b" />
+          <circle cx="760" cy="520" r="4.5" fill={agents.terminal.status === "RUNNING" ? "#fbbf24" : agents.terminal.status === "DONE" ? "#f59e0b" : "rgba(255,255,255,0.4)"} />
 
-          {/* Connection 6: Browser Agent (left) → Central Panel */}
+          {/* Connection 6: Browser Agent (left) → Central Panel Textarea */}
           <path
-            d="M 540 530 C 620 500, 770 450, 860 450"
+            d="M 540 510 C 620 510, 680 440, 760 440"
             fill="none"
-            stroke={agents.browser.status === "RUNNING" ? "url(#roseGlowGrad)" : "rgba(255,255,255,0.12)"}
-            strokeWidth={agents.browser.status === "RUNNING" ? "2.5" : "1.5"}
+            className={agents.browser.status === "RUNNING" ? "connector-pulse" : ""}
+            stroke={
+              agents.browser.status === "RUNNING"
+                ? "url(#roseGlowGrad)"
+                : agents.browser.status === "DONE"
+                ? "#f43f5e"
+                : "rgba(255,255,255,0.14)"
+            }
+            strokeWidth={agents.browser.status === "RUNNING" ? "3" : "1.8"}
             filter={agents.browser.status === "RUNNING" ? "url(#glowFilter)" : undefined}
           />
-          <circle cx="540" cy="530" r="3.5" fill="#f43f5e" />
-          <circle cx="860" cy="450" r="3" fill={agents.browser.status === "RUNNING" ? "#fb7185" : "rgba(255,255,255,0.3)"} />
+          <circle cx="540" cy="510" r="4" fill="#f43f5e" />
+          <circle cx="760" cy="440" r="4.5" fill={agents.browser.status === "RUNNING" ? "#fb7185" : agents.browser.status === "DONE" ? "#f43f5e" : "rgba(255,255,255,0.4)"} />
         </svg>
 
         {/* ═══════════════════════════════════════════════════════════════ */}
@@ -740,7 +796,7 @@ function WorkspaceCanvas() {
               }}
               disabled={isRunning}
               rows={3}
-              placeholder="Describe your software engineering task... (Press Enter to dispatch)"
+              placeholder="Type here and get your project done... (Press Enter to dispatch)"
               className="w-full bg-transparent border-0 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-0 resize-none font-normal"
             />
 
