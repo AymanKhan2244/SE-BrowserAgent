@@ -25,30 +25,20 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from langchain_groq import ChatGroq
-planner_key = os.getenv("GROQ_API_KEY1", "")
-architect_key = os.getenv("GROQ_API_KEY2", "")
-coder_key = os.getenv("GROQ_API_KEY3", "")
-debugger_key = os.getenv("GROQ_API_KEY4", "")
-
-if planner_key:
-    os.environ["GROQ_API_KEY1"] = planner_key
-if architect_key:
-    os.environ["GROQ_API_KEY2"] = architect_key
-if coder_key:
-    os.environ["GROQ_API_KEY3"] = coder_key
-if debugger_key:
-    os.environ["GROQ_API_KEY4"] = debugger_key
-
-
-
-llm_planner = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= planner_key)
-llm_architect =  ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= architect_key)
-llm_coder = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= coder_key)
-llm_debugger = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= debugger_key)
-# ── LLM setup ──────────────────────────────────────────────────────────────────
-from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
+
+default_key = (os.getenv("GROQ_API_KEY") or "").strip()
+planner_key = (os.getenv("GROQ_API_KEY_PLANNER") or os.getenv("GROQ_API_KEY1") or default_key).strip()
+architect_key = (os.getenv("GROQ_API_KEY_ARCHITECT") or os.getenv("GROQ_API_KEY2") or default_key).strip()
+coder_key = (os.getenv("GROQ_API_KEY_CODER") or os.getenv("GROQ_API_KEY3") or default_key).strip()
+debugger_key = (os.getenv("GROQ_API_KEY_DEBUGGER") or os.getenv("GROQ_API_KEY4") or default_key).strip()
+
+default_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+llm_planner = ChatGroq(model=default_model, temperature=0.2, api_key=planner_key or None)
+llm_architect = ChatGroq(model=default_model, temperature=0.2, api_key=architect_key or None)
+llm_coder = ChatGroq(model=default_model, temperature=0.2, api_key=coder_key or None)
+llm_debugger = ChatGroq(model=default_model, temperature=0.2, api_key=debugger_key or None)
 
 
 
@@ -545,258 +535,12 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
 # ══════════════════════════════════════════════════════════════════════════════
 # Agent 6 – Browser Agent (Playwright smoke tests)
 # ══════════════════════════════════════════════════════════════════════════════
-
-import time
-import socket
-import threading
-import urllib.request
-import urllib.error
-
-def _detect_port(run_command: str) -> int:
-    """
-    Infer the local port from the project's run command.
-    Supports Flask (5000), Uvicorn/FastAPI (8000), Node/npm (3000).
-    Falls back to 8000.
-    """
-    import re
-    # Explicit --port flag  (uvicorn, gunicorn, etc.)
-    m = re.search(r"--port[=\s]+(\d+)", run_command)
-    if m:
-        return int(m.group(1))
-    # Flask / python app.py
-    if "flask" in run_command.lower() or "app.py" in run_command.lower():
-        return 5000
-    # Node / npm
-    if "node" in run_command.lower() or "npm" in run_command.lower():
-        return 3000
-    # uvicorn / fastapi default
-    if "uvicorn" in run_command.lower() or "fastapi" in run_command.lower():
-        return 8000
-    return 8000
-
-
-def _find_chromium_executable() -> Optional[str]:
-    """
-    Auto-discover the Playwright Chromium executable installed on this machine.
-    Looks in ms-playwright cache for the latest chromium-XXXX folder.
-    Returns None if not found (Playwright will use its default, which may fail
-    if the headless-shell is not installed).
-    """
-    import glob as _glob
-    candidates = [
-        os.path.expandvars(r"%LOCALAPPDATA%\ms-playwright"),  # Windows
-        os.path.expanduser("~/.cache/ms-playwright"),           # Linux
-        os.path.expanduser("~/Library/Caches/ms-playwright"),  # macOS
-    ]
-    for base in candidates:
-        if not os.path.isdir(base):
-            continue
-        dirs = sorted(
-            [d for d in _glob.glob(os.path.join(base, "chromium-*"))
-             if os.path.isdir(d) and "headless" not in d],
-            reverse=True,
-        )
-        for d in dirs:
-            for exe_name in (
-                "chrome-win64/chrome.exe",
-                "chrome-linux/chrome",
-                "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
-            ):
-                exe = os.path.join(d, exe_name)
-                if os.path.isfile(exe):
-                    return exe
-    return None
-
-
-def _wait_for_server(host: str, port: int, timeout: int = 60) -> bool:
-    """
-    Poll until http://host:port/ responds or timeout (seconds) is reached.
-    First waits for TCP connectivity, then confirms with an HTTP GET.
-    Returns True if the server is ready, False otherwise.
-    """
-    url = f"http://{host}:{port}/"
-    deadline = time.time() + timeout
-
-    # Phase 1: wait for TCP port to accept connections
-    while time.time() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=2):
-                break  # port is open
-        except (OSError, ConnectionRefusedError):
-            time.sleep(0.5)
-    else:
-        return False  # TCP never became reachable
-
-    # Phase 2: wait for HTTP to return a non-error response
-    while time.time() < deadline:
-        try:
-            resp = urllib.request.urlopen(url, timeout=3)
-            if resp.status < 500:
-                return True
-        except urllib.error.HTTPError as e:
-            # If we got an HTTP error, the server responded, so it is up
-            if e.code < 500:
-                return True
-        except (urllib.error.URLError, OSError):
-            pass
-        time.sleep(0.5)
-    return False
-
-
-def browser_agent(
-    project_root: str,
-    run_command: str,
-    host: str = "127.0.0.1",
-) -> dict:
-    """
-    Step 6 – Browser Agent.
-
-    1. Starts the generated app as a background subprocess.
-    2. Waits for the HTTP server to be ready.
-    3. Uses Playwright (sync API) to:
-       - Navigate to the app URL.
-       - Perform generic smoke tests (title present, no HTTP 500, screenshot).
-    4. Kills the app process.
-    5. Returns a result dict.
-    """
-    print(f"\n[6/6] Browser Agent testing the generated app...")
-    root = Path(project_root)
-    port = _detect_port(run_command)
-    url = f"http://{host}:{port}/"
-    print(f"     App URL      : {url}")
-    print(f"     Run command  : {run_command}")
-
-    # ── Start the app ─────────────────────────────────────────────────────────
-    # Set env vars to prevent common startup issues:
-    #   FLASK_DEBUG=0  – disables the Werkzeug reloader (avoids double-spawn delay)
-    #   PYTHONUNBUFFERED=1 – ensures output isn't silently buffered
-    env = os.environ.copy()
-    env["FLASK_DEBUG"] = "0"
-    env["PYTHONUNBUFFERED"] = "1"
-
-    try:
-        app_process = subprocess.Popen(
-            run_command,
-            cwd=str(root),
-            shell=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-        )
-    except Exception as exc:
-        print(f"     ERROR: Could not start the app: {exc}")
-        return {
-            "success": False,
-            "url": url,
-            "error": str(exc),
-            "screenshot_path": None,
-        }
-
-    # Check that the process hasn't immediately crashed
-    time.sleep(1)
-    if app_process.poll() is not None:
-        print(f"CRASHED (exit code {app_process.returncode})")
-        return {
-            "success": False,
-            "url": url,
-            "error": f"App process exited immediately with code {app_process.returncode}",
-            "screenshot_path": None,
-        }
-
-    # ── Wait for server to be ready ───────────────────────────────────────────
-    print("     Waiting for server to be ready...", end=" ", flush=True)
-    ready = _wait_for_server(host, port, timeout=60)
-    if not ready:
-        app_process.kill()
-        print("TIMEOUT")
-        return {
-            "success": False,
-            "url": url,
-            "error": "Server did not start within 30 seconds.",
-            "screenshot_path": None,
-        }
-    print("READY")
-
-    # ── Playwright smoke tests ────────────────────────────────────────────────
-    screenshot_path = str(root / "browser_test_screenshot.png")
-    errors = []
-    page_title = ""
-    status_code = None
-
-    try:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as pw:
-            # Use full Chromium directly (avoids dependency on headless-shell)
-            chromium_exe = _find_chromium_executable()
-            launch_kwargs: dict = {"headless": True}
-            if chromium_exe:
-                launch_kwargs["executable_path"] = chromium_exe
-            browser = pw.chromium.launch(**launch_kwargs)
-            context = browser.new_context()
-            page = context.new_page()
-
-            # Navigate with response capture
-            try:
-                response = page.goto(url, wait_until="networkidle", timeout=15000)
-                status_code = response.status if response else None
-                if status_code and status_code >= 500:
-                    errors.append(f"HTTP {status_code} returned by the server.")
-            except Exception as nav_exc:
-                errors.append(f"Navigation failed: {nav_exc}")
-
-            # Wait a moment for JS to settle
-            page.wait_for_timeout(2000)
-
-            # Smoke test 1: page title is not empty
-            page_title = page.title()
-            if not page_title.strip():
-                errors.append("Page title is empty — the page may not have loaded correctly.")
-            else:
-                print(f"     Page title   : {page_title}")
-
-            # Smoke test 2: body has visible text content
-            body_text = page.locator("body").inner_text(timeout=5000)
-            if len(body_text.strip()) < 5:
-                errors.append("Page body appears empty — the app may have crashed.")
-
-            # Screenshot
-            page.screenshot(path=screenshot_path, full_page=True)
-            print(f"     Screenshot   : {screenshot_path}")
-
-            context.close()
-            browser.close()
-
-    except ImportError:
-        errors.append(
-            "Playwright is not installed. Run: pip install playwright && playwright install"
-        )
-    except Exception as exc:
-        errors.append(f"Playwright error: {exc}")
-    finally:
-        # Always kill the app subprocess
-        app_process.kill()
-        try:
-            app_process.wait(timeout=5)
-        except Exception:
-            pass
-
-    success = len(errors) == 0
-    if success:
-        print("     All smoke tests passed!")
-    else:
-        print(f"     {len(errors)} smoke test(s) failed:")
-        for err in errors:
-            print(f"       - {err}")
-
-    return {
-        "success": success,
-        "url": url,
-        "page_title": page_title,
-        "status_code": status_code,
-        "errors": errors,
-        "screenshot_path": screenshot_path if Path(screenshot_path).exists() else None,
-    }
+from browser_agent import (
+    _detect_port,
+    _find_chromium_executable,
+    _wait_for_server,
+    browser_agent,
+)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

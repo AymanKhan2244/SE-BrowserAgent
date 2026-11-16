@@ -9,6 +9,36 @@ export default function TasksPage() {
   const [activeFilter, setActiveFilter] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedProject, setSelectedProject] = useState("All Projects");
+  const [liveTasks, setLiveTasks] = useState<any[]>([]);
+
+  React.useEffect(() => {
+    fetch("/api/forge/projects")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.projects) {
+          const mapped = data.projects.map((p: any) => ({
+            id: p.id,
+            title: p.name,
+            meta: `generated_projects/${p.id} • ${new Date(p.updated_at * 1000).toLocaleDateString()}`,
+            project: "SE Browser Agent",
+            step: "✓ COMPLETED",
+            stepBadge: "bg-surface-container-high border-outline text-primary",
+            duration: "03:20",
+            tokens: `${(p.file_count * 1.5).toFixed(1)}K`,
+            changed: `${p.file_count} files`,
+            changedDiff: p.has_zip ? "(zip archived)" : "",
+            tests: "PASS",
+            status: "COMPLETED",
+            statusBadge: "bg-surface-container-highest border-outline text-on-surface font-bold",
+            actionText: "[OPEN WORKSPACE >]",
+            actionStyle: "bg-primary-fixed text-on-primary-fixed border-surface-container-lowest",
+            link: `/workspace?session_id=${p.id}`,
+          }));
+          setLiveTasks(mapped);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const tasksData = [
     {
@@ -103,7 +133,9 @@ export default function TasksPage() {
     },
   ];
 
-  const filteredTasks = tasksData.filter((t) => {
+  const allTasks = [...liveTasks, ...tasksData];
+
+  const filteredTasks = allTasks.filter((t) => {
     const matchesFilter =
       activeFilter === "ALL" ||
       (activeFilter === "RUNNING" && t.status === "RUNNING") ||

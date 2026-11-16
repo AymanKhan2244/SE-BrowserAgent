@@ -24,7 +24,14 @@ export default function NewTaskPage() {
   const handleLaunchTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!promptText.trim()) return;
-    router.push(`/workspace?query=${encodeURIComponent(promptText.trim())}`);
+    const params = new URLSearchParams({
+      query: promptText.trim(),
+      mode: selectedMode,
+      stack: techStack,
+      branch: gitBranch,
+      repo: targetRepo,
+    });
+    router.push(`/workspace?${params.toString()}`);
   };
 
   const modes = [
