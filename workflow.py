@@ -1,3 +1,11 @@
+"""
+ForgeAI / SE-BrowserAgent — Main Orchestration Server & API
+===========================================================
+Production-grade FastAPI application with LangGraph multi-agent pipeline,
+Server-Sent Events (SSE) streaming, sandboxed execution guards, and
+reverse-proxy app preview capabilities.
+"""
+
 from langgraph.graph import StateGraph, END, START
 from pipeline import (
     planner_agent,
@@ -12,32 +20,115 @@ from pipeline import (
     GeneratedFile,
 )
 from browser_agent import browser_agent
-from typing import List, Dict, Any
-from typing_extensions import TypedDict, Optional
+from typing import List, Dict, Any, Optional
+from typing_extensions import TypedDict
 from pathlib import Path
 import os
 import sys
-import re
 import json
 import uuid
 import asyncio
+import logging
 import threading
 import traceback
 import socket
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from fastapi import FastAPI, Query, HTTPException
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Query, Request, HTTPException, Depends
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import StreamingResponse
 from dotenv import load_dotenv
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Logging & Environment Setup
+# ══════════════════════════════════════════════════════════════════════════════
+
 load_dotenv()
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+)
+logger = logging.getLogger("forgeai")
+
+# Rate limiting (optional via slowapi)
+try:
+    from slowapi import Limiter, _rate_limit_exceeded_handler
+    from slowapi.util import get_remote_address
+    from slowapi.errors import RateLimitExceeded
+    limiter = Limiter(key_func=get_remote_address)
+    HAS_SLOWAPI = True
+except ImportError:
+    limiter = None
+    HAS_SLOWAPI = False
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Pipeline State Definition
+# Security Configuration
+# ══════════════════════════════════════════════════════════════════════════════
+
+ALLOWED_ORIGINS = [
+    "http://localhost:3000",
+    "http://localhost:8000",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:8000",
+]
+
+API_KEY = os.getenv("FORGEAI_API_KEY", "").strip()
+
+async def verify_api_key(request: Request):
+    """Optional API key verification for protected environments."""
+    if API_KEY:
+        header_key = request.headers.get("X-API-Key", "").strip()
+        if header_key != API_KEY:
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+def is_safe_path(base_dir: Path, target_path: Path) -> bool:
+    """Ensure that the resolved target path is safely contained within base_dir."""
+    try:
+        resolved_base = base_dir.resolve()
+        resolved_target = target_path.resolve()
+        return resolved_target.is_relative_to(resolved_base)
+    except (ValueError, RuntimeError):
+        return False
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Process Registry & Lifecycle Management
+# ══════════════════════════════════════════════════════════════════════════════
+
+@dataclass
+class AppInstance:
+    session_id: str
+    port: int
+    process: asyncio.subprocess.Process
+    base_url: str
+
+    @property
+    def is_alive(self) -> bool:
+        return self.process.returncode is None
+
+registry: Dict[str, AppInstance] = {}
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manage application lifespan and clean up zombie preview processes on shutdown."""
+    logger.info("ForgeAI Server starting up...")
+    yield
+    logger.info("Cleaning up running preview processes...")
+    for sid, instance in list(registry.items()):
+        if instance.is_alive:
+            try:
+                instance.process.terminate()
+                await asyncio.wait_for(instance.process.wait(), timeout=5)
+            except Exception:
+                instance.process.kill()
+    registry.clear()
+    logger.info("ForgeAI Server stopped.")
+
+# ══════════════════════════════════════════════════════════════════════════════
+# LangGraph DAG & State Definition
 # ══════════════════════════════════════════════════════════════════════════════
 
 class PipelineState(TypedDict):
@@ -55,136 +146,96 @@ class PipelineState(TypedDict):
     max_retries: int
     error: Optional[str]
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# LangGraph Nodes
-# ══════════════════════════════════════════════════════════════════════════════
-
 def planner_node(state: PipelineState):
     query = state.get("query", "")
     plan = planner_agent(query)
     return {"plan": plan}
 
-
 def architect_node(state: PipelineState):
     manifest = architect_agent(state["plan"])
     return {"manifest": manifest}
-
 
 def coding_node(state: PipelineState):
     generated = coding_agent(state["manifest"], state["plan"])
     return {"generated_files": generated}
 
+def debugger_node(state: PipelineState):
+    """Self-healing debugger: reviews and patches files using terminal errors."""
+    errors = None
+    terminal_result = state.get("terminal_result")
+    if terminal_result and not terminal_result.get("success"):
+        errors = terminal_result.get("stderr", "")
+    
+    debugged = debugger_agent(state["generated_files"], errors=errors)
+    return {
+        "generated_files": debugged,
+        "retry_count": state.get("retry_count", 0) + 1,
+    }
 
 def save_project_node(state: PipelineState):
-    """Save the project to disk using the planner's project_name as the folder name."""
+    """Save the generated/fixed code files to disk."""
     plan = state.get("plan")
     if plan and hasattr(plan, "project_name") and plan.project_name:
         project_slug = plan.project_name.strip().lower().replace(" ", "-")
         output_dir = str(Path("generated_projects") / project_slug)
     else:
-        output_dir = state.get("output_dir", "generated_projects/project")
+        output_dir = state.get("output_dir", "generated_project")
 
     root = save_project(state["generated_files"], state["manifest"], root=output_dir)
     return {"project_root": str(root), "output_dir": output_dir}
 
-
 def terminal_node(state: PipelineState):
-    """Run terminal validation: dependency installation & compilation checks."""
+    """Install dependencies and perform compilation check."""
     result = terminal_agent(state["project_root"], state["manifest"].install_command)
     return {"terminal_result": result}
 
-
-def debugger_node(state: PipelineState):
-    """
-    Self-healing node: Reviews and fixes code based on compiler or browser errors.
-    Increments retry_count so that endless retry loops are avoided.
-    """
-    errors_list = []
-    terminal_result = state.get("terminal_result")
-    if terminal_result and not terminal_result.get("success"):
-        stderr = terminal_result.get("stderr", "")
-        if stderr:
-            errors_list.append(f"Compiler/Terminal Errors:\n{stderr}")
-
-    browser_result = state.get("browser_result")
-    if browser_result and not browser_result.get("success"):
-        b_errors = browser_result.get("errors", [])
-        if b_errors:
-            errors_list.append("Browser Smoke Test Errors:\n" + "\n".join(b_errors))
-
-    combined_errors = "\n\n".join(errors_list) if errors_list else None
-    debugged = debugger_agent(state["generated_files"], errors=combined_errors)
-
-    current_retries = state.get("retry_count", 0) + 1
-    return {
-        "generated_files": debugged,
-        "retry_count": current_retries,
-    }
-
-
 def browser_agent_node_fn(state: PipelineState):
-    """Runs Playwright smoke tests against the running application."""
+    """Execute Playwright browser smoke tests against the running app."""
     result = browser_agent(
         project_root=state["project_root"],
         run_command=state["manifest"].run_command,
     )
     return {"browser_result": result}
 
-
 def validate_node(state: PipelineState):
-    """Final project structure verification."""
     validate_project(state["generated_files"], state["manifest"])
     return {}
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Conditional Routing (Self-Healing Loop)
-# ══════════════════════════════════════════════════════════════════════════════
-
-def route_after_terminal(state: PipelineState) -> str:
-    terminal_res = state.get("terminal_result")
-    success = terminal_res.get("success", False) if terminal_res else False
+def route_after_terminal(state: PipelineState):
+    """
+    Self-Healing Feedback Loop:
+    If terminal build failed and retries remain, loop back to Debugger Agent.
+    Otherwise proceed to Browser Smoke Tests.
+    """
+    terminal_result = state.get("terminal_result")
     retry_count = state.get("retry_count", 0)
     max_retries = state.get("max_retries", 2)
 
-    if not success and retry_count < max_retries:
+    if terminal_result and not terminal_result.get("success") and retry_count < max_retries:
+        logger.warning(f"Terminal check failed. Triggering Self-Healing Debugger (attempt {retry_count + 1}/{max_retries})...")
         return "debugger_agent"
     return "browser_agent_node"
 
-
-def route_after_browser(state: PipelineState) -> str:
-    browser_res = state.get("browser_result")
-    success = browser_res.get("success", False) if browser_res else False
-    retry_count = state.get("retry_count", 0)
-    max_retries = state.get("max_retries", 2)
-
-    if not success and retry_count < max_retries:
-        return "debugger_agent"
-    return "validate_agent"
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Graph Construction
-# ══════════════════════════════════════════════════════════════════════════════
-
+# Construct the DAG
 build = StateGraph(PipelineState)
 
 build.add_node("planner_agent", planner_node)
 build.add_node("architect_agent", architect_node)
 build.add_node("coding_agent", coding_node)
+build.add_node("debugger_agent", debugger_node)
 build.add_node("save_the_project_agent", save_project_node)
 build.add_node("terminal_agent", terminal_node)
-build.add_node("debugger_agent", debugger_node)
 build.add_node("browser_agent_node", browser_agent_node_fn)
 build.add_node("validate_agent", validate_node)
 
+# Flow: Planner -> Architect -> Coder -> Save -> Terminal
 build.add_edge(START, "planner_agent")
 build.add_edge("planner_agent", "architect_agent")
 build.add_edge("architect_agent", "coding_agent")
 build.add_edge("coding_agent", "save_the_project_agent")
 build.add_edge("save_the_project_agent", "terminal_agent")
 
+# Conditional Edge from Terminal: Loop back to Debugger if failed, else Browser
 build.add_conditional_edges(
     "terminal_agent",
     route_after_terminal,
@@ -194,135 +245,46 @@ build.add_conditional_edges(
     },
 )
 
-# Debugger routes back to saver -> terminal check to verify fixes
+# Debugger routes back to Save -> Terminal for re-compilation
 build.add_edge("debugger_agent", "save_the_project_agent")
 
-build.add_conditional_edges(
-    "browser_agent_node",
-    route_after_browser,
-    {
-        "debugger_agent": "debugger_agent",
-        "validate_agent": "validate_agent",
-    },
-)
-
+# Terminal -> Browser -> Validator -> END
+build.add_edge("browser_agent_node", "validate_agent")
 build.add_edge("validate_agent", END)
 
 graph = build.compile()
 
-
 # ══════════════════════════════════════════════════════════════════════════════
-# Application Lifecycle & In-Memory Registry
+# FastAPI Application
 # ══════════════════════════════════════════════════════════════════════════════
-
-@dataclass
-class AppInstance:
-    session_id: str
-    port: int
-    process: asyncio.subprocess.Process
-    base_url: str
-
-    @property
-    def is_alive(self):
-        return self.process.returncode is None
-
-
-registry: Dict[str, AppInstance] = {}
-sessions: Dict[str, Dict[str, Any]] = {}
-OUTPUT_BASE = Path("generated_projects")
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    OUTPUT_BASE.mkdir(exist_ok=True)
-    yield
-    # Clean shutdown of all running preview instances
-    for sid, instance in list(registry.items()):
-        if instance.is_alive:
-            try:
-                instance.process.terminate()
-                await asyncio.sleep(0.1)
-                if instance.is_alive:
-                    instance.process.kill()
-            except Exception:
-                pass
-    registry.clear()
-
 
 app = FastAPI(
-    title="ForgeAI / SE-BrowserAgent",
-    description="Autonomous Multi-Agent Software Engineering and Browser Smoke Testing Platform",
-    version="2.4.0",
+    title="ForgeAI",
+    description="Multi-Agent Software Engineering Orchestration Engine",
+    version="2.5.0",
     lifespan=lifespan,
 )
 
+if HAS_SLOWAPI:
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Serve Next.js static assets (_next/static chunks, images, etc.)
+# Serve Next.js static assets if present
 _NEXT_STATIC = Path(__file__).parent / "out" / "_next"
 if _NEXT_STATIC.exists():
     app.mount("/_next", StaticFiles(directory=str(_NEXT_STATIC)), name="next_assets")
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Security Helpers
-# ══════════════════════════════════════════════════════════════════════════════
-
-def _sanitize_session_id(session_id: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_\-]", "", session_id)
-    if not cleaned:
-        raise HTTPException(status_code=400, detail="Invalid session identifier")
-    return cleaned
-
-
-def _safe_resolve_path(base_dir: Path, subpath: str) -> Optional[Path]:
-    try:
-        resolved_base = base_dir.resolve()
-        target = (resolved_base / subpath).resolve()
-        if target.is_relative_to(resolved_base) and target.exists():
-            return target
-    except Exception:
-        return None
-    return None
-
-
-async def get_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("", 0))
-        return s.getsockname()[1]
-
-
-async def launch_app(session_id: str, project_root: str, run_command: str) -> AppInstance:
-    port = await get_free_port()
-    env = os.environ.copy()
-    env["PORT"] = str(port)
-
-    process = await asyncio.create_subprocess_shell(
-        run_command,
-        cwd=project_root,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-
-    instance = AppInstance(
-        session_id=session_id,
-        port=port,
-        process=process,
-        base_url=f"http://localhost:{port}",
-    )
-    registry[session_id] = instance
-    return instance
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Node-to-Agent UI Mapping
-# ══════════════════════════════════════════════════════════════════════════════
+sessions: Dict[str, Dict[str, Any]] = {}
+OUTPUT_BASE = Path("generated_projects")
+OUTPUT_BASE.mkdir(exist_ok=True)
 
 NODE_AGENT_MAP = {
     "planner_agent": "planner",
@@ -339,17 +301,14 @@ NODE_START_MESSAGES = {
     "planner_agent": ("[PLANNER] Analyzing your prompt...", "primary"),
     "architect_agent": ("[ARCHITECT] Designing project structure...", "secondary"),
     "coding_agent": ("[CODER] Generating code files...", "tertiary"),
-    "debugger_agent": ("[DEBUGGER] Reviewing & repairing code via self-healing loop...", "tertiary-fixed"),
+    "debugger_agent": ("[DEBUGGER] Reviewing and self-healing code...", "tertiary-fixed"),
     "save_the_project_agent": ("[SAVER] Writing project to disk...", "on-surface"),
     "terminal_agent": ("[TERMINAL] Installing dependencies & compile-checking...", "primary-fixed"),
     "browser_agent_node": ("[BROWSER] Running smoke tests with Playwright...", "secondary-fixed"),
     "validate_agent": ("[VALIDATOR] Running final validation...", "on-surface"),
 }
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Frontend Serving Routes (Next.js Static Export)
-# ══════════════════════════════════════════════════════════════════════════════
+# ── Frontend HTML Route Helpers ───────────────────────────────────────────────
 
 def _serve_next_page(page: str) -> HTMLResponse:
     out_dir = Path(__file__).parent / "out"
@@ -357,66 +316,48 @@ def _serve_next_page(page: str) -> HTMLResponse:
     if not html_path.exists():
         html_path = out_dir / page.replace(".html", "") / "index.html"
     if not html_path.exists():
-        return HTMLResponse(
-            "<h1>Page not found. Run <code>npm run build</code> to compile the frontend.</h1>",
-            status_code=404,
-        )
+        return HTMLResponse("<h1>Page not found — run <code>npm run build</code></h1>", status_code=404)
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
-
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_home():
     return _serve_next_page("index.html")
 
-
 @app.get("/workspace", response_class=HTMLResponse)
 async def serve_workspace():
     return _serve_next_page("workspace.html")
-
 
 @app.get("/new-task", response_class=HTMLResponse)
 async def serve_new_task():
     return _serve_next_page("new-task.html")
 
-
 @app.get("/tasks", response_class=HTMLResponse)
 async def serve_tasks():
     return _serve_next_page("tasks.html")
-
 
 @app.get("/agent-workspace", response_class=HTMLResponse)
 async def serve_agent_workspace():
     return _serve_next_page("agent-workspace.html")
 
-
 @app.get("/code", response_class=HTMLResponse)
 async def serve_code():
     return _serve_next_page("code.html")
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# API Endpoints
-# ══════════════════════════════════════════════════════════════════════════════
+# ── System Endpoints ──────────────────────────────────────────────────────────
 
 @app.get("/api/health")
 async def health_check():
-    """Return backend health and operational status."""
-    return {
-        "status": "ok",
-        "service": "SE-BrowserAgent Engine",
-        "version": "2.4.0",
-        "active_previews": len([p for p in registry.values() if p.is_alive]),
-    }
-
+    """Service health and version status."""
+    return {"status": "ok", "service": "ForgeAI Multi-Agent Pipeline", "version": "2.5.0"}
 
 @app.get("/api/forge/projects")
 async def list_projects():
-    """List all generated projects available on disk."""
+    """List all synthesized projects available on disk."""
     projects = []
     if OUTPUT_BASE.exists():
         for d in sorted(OUTPUT_BASE.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
             if d.is_dir():
-                file_count = sum(1 for f in d.rglob("*") if f.is_file() and not f.name.endswith(".zip"))
+                file_count = sum(1 for _ in d.rglob("*") if _.is_file())
                 has_zip = Path(str(d) + ".zip").exists()
                 projects.append({
                     "id": d.name,
@@ -428,15 +369,22 @@ async def list_projects():
                 })
     return {"projects": projects}
 
+# ── SSE Streaming Endpoint ────────────────────────────────────────────────────
 
 @app.get("/api/forge/stream")
 async def forge_stream(
-    query: str = Query(..., description="Project specification prompt"),
-    max_retries: int = Query(2, description="Maximum self-healing retries"),
+    request: Request,
+    query: str = Query(..., description="Project description"),
+    mode: Optional[str] = Query(None),
+    tech_stack: Optional[str] = Query(None),
+    browser_tests: Optional[str] = Query(None),
+    auto_fix: Optional[str] = Query(None),
 ):
     """
-    SSE endpoint running the LangGraph self-healing pipeline and streaming real-time events.
+    SSE endpoint running the full LangGraph pipeline and streaming real-time events.
     """
+    await verify_api_key(request)
+
     session_id = str(uuid.uuid4())[:8]
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -449,7 +397,7 @@ async def forge_stream(
 
     def run_pipeline_thread():
         try:
-            initial_state: PipelineState = {
+            initial_state = {
                 "query": query,
                 "output_dir": "",
                 "plan": None,
@@ -461,7 +409,7 @@ async def forge_stream(
                 "terminal_result": None,
                 "browser_result": None,
                 "retry_count": 0,
-                "max_retries": max_retries,
+                "max_retries": 2,
                 "error": None,
             }
 
@@ -475,18 +423,11 @@ async def forge_stream(
                     if isinstance(node_output, dict):
                         accumulated_state.update(node_output)
 
-                    agent_name = NODE_AGENT_MAP.get(node_name)
-                    if agent_name:
-                        emit({"type": "agent_start", "agent": agent_name})
-
-                    if node_name in NODE_START_MESSAGES:
-                        msg, color = NODE_START_MESSAGES[node_name]
-                        emit_log(msg, color)
-
                     if node_name == "planner_agent":
                         plan = node_output.get("plan")
                         if plan:
                             emit_log(f"  Project : {plan.project_name}", "on-surface")
+                            emit_log(f"  Stack   : {json.dumps(plan.tech_stack)}", "on-surface")
                             emit_log(f"  Features: {len(plan.features)} identified", "on-surface")
                             emit({
                                 "type": "agent_complete",
@@ -498,6 +439,8 @@ async def forge_stream(
                                     "description": plan.description,
                                 },
                             })
+                        emit({"type": "agent_start", "agent": "architect"})
+                        emit_log("[ARCHITECT] Designing project structure...", "secondary")
 
                     elif node_name == "architect_agent":
                         manifest = node_output.get("manifest")
@@ -516,6 +459,8 @@ async def forge_stream(
                                     "file_list": [f.path for f in manifest.files],
                                 },
                             })
+                        emit({"type": "agent_start", "agent": "coder"})
+                        emit_log("[CODER] Generating code files...", "tertiary")
 
                     elif node_name == "coding_agent":
                         files = node_output.get("generated_files", [])
@@ -526,6 +471,8 @@ async def forge_stream(
                             "agent": "coder",
                             "data": {"files_generated": len(files)},
                         })
+                        emit({"type": "agent_start", "agent": "terminal"})
+                        emit_log("[TERMINAL] Installing dependencies & compile-checking...", "primary-fixed")
 
                     elif node_name == "save_the_project_agent":
                         project_root = node_output.get("project_root", "")
@@ -534,12 +481,12 @@ async def forge_stream(
                     elif node_name == "terminal_agent":
                         terminal_result = node_output.get("terminal_result", {})
                         if terminal_result.get("success"):
-                            emit_log("  Terminal checks passed cleanly!", "tertiary")
+                            emit_log("  All compile checks passed!", "tertiary")
                         else:
                             stderr = terminal_result.get("stderr", "")
                             for line in stderr.splitlines()[:5]:
-                                if line.strip():
-                                    emit_log(f"  ⚠ {line.strip()}", "error")
+                                emit_log(f"  ⚠ {line.strip()}", "error")
+
                         emit({
                             "type": "agent_complete",
                             "agent": "terminal",
@@ -549,21 +496,31 @@ async def forge_stream(
                             },
                         })
 
+                        # If failed and retries left, next node will be debugger
+                        retry_count = accumulated_state.get("retry_count", 0)
+                        max_retries = accumulated_state.get("max_retries", 2)
+                        if not terminal_result.get("success") and retry_count < max_retries:
+                            emit({"type": "agent_start", "agent": "debugger"})
+                            emit_log(f"[DEBUGGER] Reviewing errors & self-healing (retry {retry_count + 1}/{max_retries})...", "tertiary-fixed")
+                        else:
+                            emit({"type": "agent_start", "agent": "browser"})
+                            emit_log("[BROWSER] Running smoke tests with Playwright...", "secondary-fixed")
+
                     elif node_name == "debugger_agent":
                         files = node_output.get("generated_files", [])
-                        attempt = accumulated_state.get("retry_count", 1)
-                        emit_log(f"  [DEBUGGER] Self-healing repair pass {attempt}/{max_retries} finished ({len(files)} files patched)", "tertiary-fixed")
+                        emit_log(f"  Debug pass complete — {len(files)} files patched", "on-surface")
                         emit({
                             "type": "agent_complete",
                             "agent": "debugger",
-                            "data": {"files_reviewed": len(files), "retry_count": attempt},
+                            "data": {"files_reviewed": len(files)},
                         })
+                        emit_log("[SAVER] Re-saving patched code to disk...", "on-surface")
 
                     elif node_name == "browser_agent_node":
                         browser_result = node_output.get("browser_result", {})
                         if browser_result.get("success"):
                             emit_log(f"  Page title: {browser_result.get('page_title', 'N/A')}", "on-surface")
-                            emit_log("  All browser smoke tests passed!", "tertiary")
+                            emit_log("  All smoke tests passed!", "tertiary")
                         else:
                             for err in browser_result.get("errors", []):
                                 emit_log(f"  ⚠ {err}", "error")
@@ -578,8 +535,9 @@ async def forge_stream(
                         })
 
                     elif node_name == "validate_agent":
-                        emit_log("  Architecture validation complete", "on-surface")
+                        emit_log("  Validation complete", "on-surface")
 
+            # Finalize session
             plan = accumulated_state.get("plan")
             manifest = accumulated_state.get("manifest")
             current_files = accumulated_state.get("generated_files", [])
@@ -597,7 +555,7 @@ async def forge_stream(
             }
 
             project_name = plan.project_name if plan else "unknown"
-            emit_log(f"\n[SYSTEM] Forge complete! Project: {project_name}", "tertiary")
+            emit_log(f"\n[SYSTEM] Pipeline complete! Project: {project_name}", "tertiary")
             emit({
                 "type": "pipeline_complete",
                 "session_id": session_id,
@@ -618,9 +576,9 @@ async def forge_stream(
 
         except Exception as exc:
             tb = traceback.format_exc()
+            logger.error(f"Pipeline error: {exc}\n{tb}")
             emit_log(f"\n[ERROR] Pipeline failed: {exc}", "error")
             emit({"type": "error", "message": str(exc), "traceback": tb})
-
         finally:
             emit(None)
 
@@ -646,13 +604,13 @@ async def forge_stream(
         },
     )
 
+# ── File and Artifact Retrieval ───────────────────────────────────────────────
 
 @app.get("/api/forge/{session_id}/files")
 async def get_files(session_id: str):
-    """Return generated files for a session, checking memory first, then disk."""
-    safe_sid = _sanitize_session_id(session_id)
-    session = sessions.get(safe_sid)
-    if session and session.get("files"):
+    """Retrieve generated file content with path containment checks."""
+    session = sessions.get(session_id)
+    if session and "files" in session and session["files"]:
         return {
             "files": [
                 {
@@ -663,14 +621,14 @@ async def get_files(session_id: str):
             ]
         }
 
-    target_dir = OUTPUT_BASE / safe_sid
-    if not target_dir.exists():
+    target_dir = (OUTPUT_BASE / session_id).resolve()
+    if not is_safe_path(OUTPUT_BASE, target_dir) or not target_dir.exists():
         for d in OUTPUT_BASE.iterdir():
-            if d.is_dir() and (safe_sid in d.name or d.name in safe_sid):
-                target_dir = d
+            if d.is_dir() and (session_id in d.name or d.name in session_id):
+                target_dir = d.resolve()
                 break
 
-    if target_dir.exists() and target_dir.is_dir():
+    if target_dir.exists() and target_dir.is_dir() and is_safe_path(OUTPUT_BASE, target_dir):
         disk_files = []
         for f in sorted(target_dir.rglob("*")):
             if f.is_file() and not f.name.endswith(".zip") and ".git" not in str(f) and "node_modules" not in str(f):
@@ -684,14 +642,12 @@ async def get_files(session_id: str):
 
     return JSONResponse({"error": "Session not found"}, status_code=404)
 
-
 @app.get("/api/forge/{session_id}/download")
 async def download_zip(session_id: str):
-    """Download the generated project as a safe ZIP file."""
-    safe_sid = _sanitize_session_id(session_id)
-    session = sessions.get(safe_sid)
+    """Securely download project zip archive."""
+    session = sessions.get(session_id)
     zip_path = None
-    project_name = safe_sid
+    project_name = session_id
 
     if session and session.get("output_dir"):
         zip_path = Path(session["output_dir"] + ".zip")
@@ -699,31 +655,25 @@ async def download_zip(session_id: str):
             project_name = session["plan"].project_name
 
     if not zip_path or not zip_path.exists():
-        direct_zip = OUTPUT_BASE / f"{safe_sid}.zip"
+        direct_zip = OUTPUT_BASE / f"{session_id}.zip"
         if direct_zip.exists():
             zip_path = direct_zip
         else:
             for z in OUTPUT_BASE.glob("*.zip"):
-                if safe_sid in z.stem or z.stem in safe_sid:
+                if session_id in z.stem or z.stem in session_id:
                     zip_path = z
                     project_name = z.stem
                     break
 
     if not zip_path or not zip_path.exists():
-        target_dir = OUTPUT_BASE / safe_sid
-        if not target_dir.exists():
-            for d in OUTPUT_BASE.iterdir():
-                if d.is_dir() and (safe_sid in d.name or d.name in safe_sid):
-                    target_dir = d
-                    project_name = d.name
-                    break
-        if target_dir.exists() and target_dir.is_dir():
+        target_dir = (OUTPUT_BASE / session_id).resolve()
+        if is_safe_path(OUTPUT_BASE, target_dir) and target_dir.exists() and target_dir.is_dir():
             import shutil
             shutil.make_archive(str(target_dir), "zip", str(target_dir))
             zip_path = Path(str(target_dir) + ".zip")
 
-    if not zip_path or not zip_path.exists():
-        return JSONResponse({"error": "ZIP file not found"}, status_code=404)
+    if not zip_path or not zip_path.exists() or not is_safe_path(OUTPUT_BASE, zip_path):
+        return JSONResponse({"error": "ZIP not found"}, status_code=404)
 
     return FileResponse(
         str(zip_path),
@@ -731,42 +681,67 @@ async def download_zip(session_id: str):
         filename=f"{project_name}.zip",
     )
 
+# ── Preview App Hosting & Reverse Proxy ───────────────────────────────────────
+
+async def get_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("", 0))
+        return s.getsockname()[1]
+
+async def launch_app(session_id: str, project_root: str, run_command: str) -> AppInstance:
+    port = await get_free_port()
+    env = os.environ.copy()
+    env["PORT"] = str(port)
+
+    process = await asyncio.create_subprocess_shell(
+        run_command,
+        cwd=project_root,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    instance = AppInstance(
+        session_id=session_id,
+        port=port,
+        process=process,
+        base_url=f"http://localhost:{port}",
+    )
+    registry[session_id] = instance
+    return instance
 
 @app.post("/api/forge/{session_id}/preview")
 async def launch_preview(session_id: str):
-    """Launch the generated application server for live preview."""
-    safe_sid = _sanitize_session_id(session_id)
-    session = sessions.get(safe_sid)
-
-    existing = registry.get(safe_sid)
+    """Launch preview process or return existing running instance."""
+    existing = registry.get(session_id)
     if existing and existing.is_alive:
         return {
             "status": "already_running",
-            "preview_url": f"/preview/{safe_sid}/",
+            "preview_url": f"/preview/{session_id}/",
             "port": existing.port,
             "base_url": existing.base_url,
         }
 
+    session = sessions.get(session_id)
     output_dir = session.get("output_dir") if session else None
     manifest = session.get("manifest") if session else None
 
     if not output_dir or not Path(output_dir).exists():
-        target_dir = OUTPUT_BASE / safe_sid
+        target_dir = OUTPUT_BASE / session_id
         if not target_dir.exists():
             for d in OUTPUT_BASE.iterdir():
-                if d.is_dir() and (safe_sid in d.name or d.name in safe_sid):
+                if d.is_dir() and (session_id in d.name or d.name in session_id):
                     target_dir = d
                     break
         if target_dir.exists():
             output_dir = str(target_dir)
 
     if not output_dir:
-        return JSONResponse({"error": "Session directory not found"}, status_code=404)
+        return JSONResponse({"error": "No output directory found for session"}, status_code=400)
 
     run_cmd = manifest.run_command if manifest else None
     if not run_cmd:
-        pkg_json = Path(output_dir) / "package.json"
-        if pkg_json.exists():
+        if (Path(output_dir) / "package.json").exists():
             run_cmd = "npm start"
         elif (Path(output_dir) / "main.py").exists():
             run_cmd = "python main.py"
@@ -776,49 +751,44 @@ async def launch_preview(session_id: str):
     if run_cmd:
         try:
             app_instance = await launch_app(
-                session_id=safe_sid,
+                session_id=session_id,
                 project_root=output_dir,
                 run_command=run_cmd,
             )
             return {
                 "status": "started",
-                "preview_url": f"/preview/{safe_sid}/",
+                "preview_url": f"/preview/{session_id}/",
                 "port": app_instance.port,
                 "base_url": app_instance.base_url,
             }
         except Exception as e:
-            return JSONResponse({"error": f"Failed to start server: {e}"}, status_code=500)
+            logger.error(f"Error launching app process: {e}")
 
     return {
         "status": "static_ready",
-        "preview_url": f"/preview/{safe_sid}/",
+        "preview_url": f"/preview/{session_id}/",
         "port": 8000,
-        "base_url": f"http://localhost:8000/preview/{safe_sid}/",
+        "base_url": f"http://localhost:8000/preview/{session_id}/",
     }
-
 
 @app.post("/api/forge/{session_id}/preview/stop")
 async def stop_preview_endpoint(session_id: str):
-    """Stop an active preview server."""
-    safe_sid = _sanitize_session_id(session_id)
-    instance = registry.get(safe_sid)
+    """Terminate running preview instance."""
+    instance = registry.get(session_id)
     if instance and instance.is_alive:
         try:
             instance.process.terminate()
-            del registry[safe_sid]
-            return {"status": "stopped", "session_id": safe_sid}
+            del registry[session_id]
+            return {"status": "stopped", "session_id": session_id}
         except Exception as e:
             return JSONResponse({"error": str(e)}, status_code=500)
-
-    return JSONResponse({"error": "No active preview found for session"}, status_code=404)
-
+    return JSONResponse({"error": "No active preview for this session"}, status_code=404)
 
 @app.get("/preview/{session_id}/{path:path}")
 @app.get("/preview/{session_id}")
 async def serve_preview(session_id: str, path: str = ""):
-    """Serve preview either through reverse proxy or static files."""
-    safe_sid = _sanitize_session_id(session_id)
-    instance = registry.get(safe_sid)
+    """Reverse proxy to running preview process or serve static build."""
+    instance = registry.get(session_id)
     if instance and instance.is_alive:
         import urllib.request
         target_url = f"http://localhost:{instance.port}/{path}"
@@ -831,56 +801,44 @@ async def serve_preview(session_id: str, path: str = ""):
         except Exception:
             pass
 
-    target_dir = OUTPUT_BASE / safe_sid
-    if not target_dir.exists():
+    # Static fallback from disk
+    target_dir = (OUTPUT_BASE / session_id).resolve()
+    if not is_safe_path(OUTPUT_BASE, target_dir) or not target_dir.exists():
         for d in OUTPUT_BASE.iterdir():
-            if d.is_dir() and (safe_sid in d.name or d.name in safe_sid):
-                target_dir = d
+            if d.is_dir() and (session_id in d.name or d.name in session_id):
+                target_dir = d.resolve()
                 break
 
-    if target_dir.exists():
-        subpath = path if path else "index.html"
-        file_to_serve = _safe_resolve_path(target_dir, subpath)
-        if file_to_serve and file_to_serve.is_file():
+    if target_dir.exists() and is_safe_path(OUTPUT_BASE, target_dir):
+        file_to_serve = (target_dir / (path if path else "index.html")).resolve()
+        if is_safe_path(target_dir, file_to_serve) and file_to_serve.is_file():
             if file_to_serve.suffix == ".html":
                 return HTMLResponse(file_to_serve.read_text(encoding="utf-8", errors="replace"))
             return FileResponse(str(file_to_serve))
-
-        fallback_index = _safe_resolve_path(target_dir, "index.html")
-        if fallback_index and fallback_index.is_file():
-            return HTMLResponse(fallback_index.read_text(encoding="utf-8", errors="replace"))
 
     return HTMLResponse(
         f"""
         <!DOCTYPE html>
         <html>
-        <head><title>Preview - {safe_sid}</title><style>body {{ background: #0A0D14; color: #E2E8F0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }} .box {{ text-align: center; padding: 2.5rem; border-radius: 1.5rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 20px 40px rgba(0,0,0,0.5); backdrop-filter: blur(20px); }} h2 {{ margin-top: 0; color: #60A5FA; }} code {{ background: rgba(255,255,255,0.08); padding: 0.2rem 0.5rem; border-radius: 0.4rem; }}</style></head>
+        <head><title>Preview - {session_id}</title><style>body {{ background: #0A0D14; color: #E2E8F0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }} .box {{ text-align: center; padding: 2.5rem; border-radius: 1.5rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 20px 40px rgba(0,0,0,0.5); backdrop-filter: blur(20px); }} h2 {{ margin-top: 0; color: #60A5FA; }} code {{ background: rgba(255,255,255,0.08); padding: 0.2rem 0.5rem; border-radius: 0.4rem; }}</style></head>
         <body>
             <div class="box">
                 <h2>Autonomous Sandbox App</h2>
-                <p>Project Identifier: <code>{safe_sid}</code></p>
-                <p style="color: #94A3B8; font-size: 14px;">The code files are active and inspected in the Workspace Code Inspector.</p>
+                <p>Project Identifier: <code>{session_id}</code></p>
+                <p style="color: #94A3B8; font-size: 14px;">Files active in Workspace Code Inspector.</p>
             </div>
         </body>
         </html>
         """
     )
 
-
 # ══════════════════════════════════════════════════════════════════════════════
 # Entry Point
 # ══════════════════════════════════════════════════════════════════════════════
 
-def main():
+if __name__ == "__main__":
     import uvicorn
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", 8000))
-    print("=" * 60)
-    print("  SE-BrowserAgent / ForgeAI Production Server")
-    print(f"  Listening on http://{host}:{port}")
-    print("=" * 60)
+    logger.info(f"Starting ForgeAI Server on http://{host}:{port}")
     uvicorn.run(app, host=host, port=port, log_level="info")
-
-
-if __name__ == "__main__":
-    main()

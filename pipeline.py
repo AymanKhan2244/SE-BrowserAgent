@@ -17,30 +17,69 @@ Run:
 import os
 import sys
 import argparse
+import logging
 import zipfile
 from pathlib import Path
 from typing import List, Dict, Any, Optional
+
+logger = logging.getLogger("forgeai")
 
 from dotenv import load_dotenv
 load_dotenv()
 
 from langchain_groq import ChatGroq
+default_key = (
+    os.getenv("GROQ_API_KEY")
+    or os.getenv("GROQ_API_KEY1")
+    or os.getenv("GROQ_API_KEY2")
+    or os.getenv("GROQ_API_KEY3")
+    or os.getenv("GROQ_API_KEY4")
+    or ""
+).strip()
+
+planner_key = (os.getenv("GROQ_API_KEY1") or "").strip() or default_key
+architect_key = (os.getenv("GROQ_API_KEY2") or "").strip() or default_key
+coder_key = (os.getenv("GROQ_API_KEY3") or "").strip() or default_key
+debugger_key = (os.getenv("GROQ_API_KEY4") or "").strip() or default_key
+
+if default_key:
+    os.environ["GROQ_API_KEY"] = default_key
+if planner_key:
+    os.environ["GROQ_API_KEY1"] = planner_key
+if architect_key:
+    os.environ["GROQ_API_KEY2"] = architect_key
+if coder_key:
+    os.environ["GROQ_API_KEY3"] = coder_key
+if debugger_key:
+    os.environ["GROQ_API_KEY4"] = debugger_key
+
+llm_planner = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=planner_key)
+llm_architect = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=architect_key)
+llm_coder = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=coder_key)
+llm_debugger = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=debugger_key)
+# ── LLM setup ──────────────────────────────────────────────────────────────────
+from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
-default_key = (os.getenv("GROQ_API_KEY") or "").strip()
-planner_key = (os.getenv("GROQ_API_KEY_PLANNER") or os.getenv("GROQ_API_KEY1") or default_key).strip()
-architect_key = (os.getenv("GROQ_API_KEY_ARCHITECT") or os.getenv("GROQ_API_KEY2") or default_key).strip()
-coder_key = (os.getenv("GROQ_API_KEY_CODER") or os.getenv("GROQ_API_KEY3") or default_key).strip()
-debugger_key = (os.getenv("GROQ_API_KEY_DEBUGGER") or os.getenv("GROQ_API_KEY4") or default_key).strip()
-
-default_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-llm_planner = ChatGroq(model=default_model, temperature=0.2, api_key=planner_key or None)
-llm_architect = ChatGroq(model=default_model, temperature=0.2, api_key=architect_key or None)
-llm_coder = ChatGroq(model=default_model, temperature=0.2, api_key=coder_key or None)
-llm_debugger = ChatGroq(model=default_model, temperature=0.2, api_key=debugger_key or None)
+from browser_agent import browser_agent
 
 
+# ── Sandbox execution whitelist ────────────────────────────────────────────────
+# TODO: Replace with Docker container execution for full isolation
+ALLOWED_INSTALL_COMMANDS = ["pip install", "npm install", "yarn install", "pip3 install"]
+
+
+def _is_command_allowed(command: str) -> bool:
+    """Check if the command starts with an allowed install prefix."""
+    return any(command.strip().startswith(prefix) for prefix in ALLOWED_INSTALL_COMMANDS)
+
+
+def _validate_cwd(cwd: str, expected_base: str) -> bool:
+    """Verify the working directory is under the expected project base."""
+    cwd_resolved = Path(cwd).resolve()
+    base_resolved = Path(expected_base).resolve()
+    return cwd_resolved.is_relative_to(base_resolved)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -106,12 +145,12 @@ User request:
 )
 
 def planner_agent(query: str) -> PlannerOutput:
-    print("\n[1/4] Planner Agent running...")
+    logger.info("[1/4] Planner Agent running...")
     chain = PLANNER_PROMPT | llm_planner.with_structured_output(PlannerOutput)
     result = chain.invoke({"query": query})
-    print(f"     Project  : {result.project_name}")
-    print(f"     Stack    : {result.tech_stack}")
-    print(f"     Features : {len(result.features)} features")
+    logger.info(f"     Project  : {result.project_name}")
+    logger.info(f"     Stack    : {result.tech_stack}")
+    logger.info(f"     Features : {len(result.features)} features")
     return result
 
 
@@ -137,7 +176,7 @@ Specification:
 )
 
 def architect_agent(plan: PlannerOutput) -> ProjectManifest:
-    print("\n[2/4] Architect Agent running...")
+    logger.info("[2/4] Architect Agent running...")
     spec_text = (
         f"Project: {plan.project_name}\n"
         f"Description: {plan.description}\n"
@@ -146,9 +185,9 @@ def architect_agent(plan: PlannerOutput) -> ProjectManifest:
     )
     chain = ARCHITECT_PROMPT | llm_architect.with_structured_output(ProjectManifest)
     result = chain.invoke({"spec": spec_text})
-    print(f"     Files planned : {len(result.files)}")
-    print(f"     Entrypoint    : {result.entrypoint}")
-    print(f"     Run with      : {result.run_command}")
+    logger.info(f"     Files planned : {len(result.files)}")
+    logger.info(f"     Entrypoint    : {result.entrypoint}")
+    logger.info(f"     Run with      : {result.run_command}")
     return result
 
 
@@ -198,7 +237,7 @@ STRICT RULES
 )
 
 def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[GeneratedFile]:
-    print(f"\n[3/4] Coding Agent generating {len(manifest.files)} files...")
+    logger.info(f"[3/4] Coding Agent generating {len(manifest.files)} files...")
     project_overview = (
         f"Project: {manifest.project_name}\n"
         f"Description: {plan.description}\n"
@@ -212,7 +251,7 @@ def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[Generat
 
     generated: List[GeneratedFile] = []
     for i, file_spec in enumerate(manifest.files, 1):
-        print(f"     [{i:02d}/{len(manifest.files):02d}] Generating {file_spec.path} ...", end=" ", flush=True)
+        logger.info(f"     [{i:02d}/{len(manifest.files):02d}] Generating {file_spec.path} ...")
         
         # Build context from previously generated files
         context_files = ""
@@ -239,9 +278,9 @@ def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[Generat
                 lines = content.splitlines()
                 content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
             generated.append(GeneratedFile(path=file_spec.path, content=content))
-            print("OK")
+            logger.info(f"     [{i:02d}/{len(manifest.files):02d}] {file_spec.path} OK")
         except Exception as exc:
-            print(f"FAILED  ({exc})")
+            logger.error(f"     [{i:02d}/{len(manifest.files):02d}] {file_spec.path} FAILED  ({exc})")
             generated.append(GeneratedFile(path=file_spec.path, content=f"# Generation failed: {exc}\n"))
     return generated
 
@@ -366,7 +405,7 @@ def debugger_agent(generated_files: List[GeneratedFile], errors: str = None) -> 
         else:
             files_to_debug.append(gf)
 
-    print(f"\n[DEBUGGER] Reviewing {len(files_to_debug)}/{len(generated_files)} files (skipped {len(skipped_files)})...")
+    logger.info(f"[DEBUGGER] Reviewing {len(files_to_debug)}/{len(generated_files)} files (skipped {len(skipped_files)})...")
     if not files_to_debug:
         return generated_files
 
@@ -402,7 +441,7 @@ def debugger_agent(generated_files: List[GeneratedFile], errors: str = None) -> 
         cross_context = _build_cross_file_context(gf.path)
 
         for attempt in range(max_retries):
-            print(f"     [>] Debugging {gf.path} ...", flush=True)
+            logger.info(f"     [>] Debugging {gf.path} ...")
             try:
                 response = chain.invoke(
                     {
@@ -414,7 +453,7 @@ def debugger_agent(generated_files: List[GeneratedFile], errors: str = None) -> 
                     }
                 )
                 content = _strip_markdown_fences(response.content.strip())
-                print(f"     [OK] {gf.path}", flush=True)
+                logger.info(f"     [OK] {gf.path}")
                 return GeneratedFile(path=gf.path, content=content)
 
             except Exception as exc:
@@ -424,14 +463,14 @@ def debugger_agent(generated_files: List[GeneratedFile], errors: str = None) -> 
                     # Try to extract the retry delay from the error message
                     wait_match = _re.search(r'try again in (\d+\.?\d*)', exc_str)
                     wait_time = float(wait_match.group(1)) + 1.0 if wait_match else (5.0 * (attempt + 1))
-                    print(f"     [RATE LIMITED] {gf.path} — waiting {wait_time:.1f}s (attempt {attempt + 1}/{max_retries})", flush=True)
+                    logger.warning(f"     [RATE LIMITED] {gf.path} — waiting {wait_time:.1f}s (attempt {attempt + 1}/{max_retries})")
                     _time.sleep(wait_time)
                     continue
                 else:
-                    print(f"     [FAILED] {gf.path} (keeping original — {exc})", flush=True)
+                    logger.error(f"     [FAILED] {gf.path} (keeping original — {exc})")
                     return gf
 
-        print(f"     [FAILED] {gf.path} (max retries exhausted)", flush=True)
+        logger.error(f"     [FAILED] {gf.path} (max retries exhausted)")
         return gf
 
     # Process files sequentially to avoid rate limits
@@ -470,18 +509,34 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
     2. python -m py_compile on every .py file
     Returns a dict with success, executed_commands, stdout, stderr, exit_code.
     """
-    print(f"\n[5/5] Terminal Agent running in '{project_path}'...")
+    # TODO: Replace with Docker container execution for full isolation
+    logger.info(f"[5/5] Terminal Agent running in '{project_path}'...")
     root = Path(project_path)
     commands: list = []
     stdout_logs: list = []
     stderr_logs: list = []
     final_exit_code = 0
 
+    # --- Validate cwd is under a known safe base ---
+    projects_base = str(Path("generated_projects").resolve())
+    if not _validate_cwd(str(root), projects_base):
+        logger.error(f"     SECURITY: project path '{root}' is not under '{projects_base}', refusing to execute")
+        return {
+            "success": False,
+            "executed_commands": [],
+            "stdout": "",
+            "stderr": f"Security error: project path is outside allowed base directory",
+            "exit_code": -1,
+        }
+
     # --- Install dependencies ---
     if (root / "requirements.txt").exists():
-        commands.append(install_command)
+        if _is_command_allowed(install_command):
+            commands.append(install_command)
+        else:
+            logger.warning(f"     SECURITY: install command '{install_command}' not in whitelist, skipping")
     else:
-        print("     WARNING: requirements.txt not found, skipping install")
+        logger.warning("     WARNING: requirements.txt not found, skipping install")
 
     # --- Compile-check every Python file ---
     py_files = list(root.rglob("*.py"))
@@ -490,7 +545,7 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
         commands.append(f"python -m py_compile {relative_paths}")
 
     for command in commands:
-        print(f"     $ {command}")
+        logger.info(f"     $ {command}")
         try:
             result = subprocess.run(
                 command,
@@ -504,19 +559,19 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
             stderr_logs.append(f"\n===== {command} =====\n{result.stderr}")
             if result.returncode != 0:
                 final_exit_code = result.returncode
-                print(f"     FAILED (exit {result.returncode})")
+                logger.error(f"     FAILED (exit {result.returncode})")
                 if result.stderr:
-                    print(f"     {result.stderr[:300]}")
+                    logger.error(f"     {result.stderr[:300]}")
             else:
-                print("     OK")
+                logger.info("     OK")
         except subprocess.TimeoutExpired:
             stderr_logs.append(f"\n===== {command} =====\nTIMEOUT")
             final_exit_code = -1
-            print("     TIMEOUT")
+            logger.error("     TIMEOUT")
         except Exception as exc:
             stderr_logs.append(f"\n===== {command} =====\n{exc}")
             final_exit_code = -1
-            print(f"     ERROR: {exc}")
+            logger.error(f"     ERROR: {exc}")
 
     result_dict = {
         "success": final_exit_code == 0,
@@ -526,21 +581,10 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
         "exit_code": final_exit_code,
     }
     if result_dict["success"]:
-        print("     All checks passed!")
+        logger.info("     All checks passed!")
     else:
-        print("     Some checks failed - see stderr above")
+        logger.warning("     Some checks failed - see stderr above")
     return result_dict
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Agent 6 – Browser Agent (Playwright smoke tests)
-# ══════════════════════════════════════════════════════════════════════════════
-from browser_agent import (
-    _detect_port,
-    _find_chromium_executable,
-    _wait_for_server,
-    browser_agent,
-)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -584,8 +628,8 @@ def save_project(
             zf.write(root_path / gf.path, gf.path)
         zf.writestr("SETUP.md", setup_md)
 
-    print(f"\nProject saved  ->  {root_path.resolve()}")
-    print(f"Zip archive    ->  {zip_path.resolve()}")
+    logger.info(f"Project saved  ->  {root_path.resolve()}")
+    logger.info(f"Zip archive    ->  {zip_path.resolve()}")
     return root_path
 
 
@@ -594,24 +638,24 @@ def save_project(
 # ══════════════════════════════════════════════════════════════════════════════
 
 def validate_project(files: List[GeneratedFile], manifest: ProjectManifest) -> None:
-    print("\nValidating project...")
+    logger.info("Validating project...")
     paths = {gf.path for gf in files}
 
     if manifest.entrypoint in paths:
-        print(f"     Entrypoint found     : {manifest.entrypoint}")
+        logger.info(f"     Entrypoint found     : {manifest.entrypoint}")
     else:
-        print(f"     WARNING: Entrypoint MISSING : {manifest.entrypoint}")
+        logger.warning(f"     WARNING: Entrypoint MISSING : {manifest.entrypoint}")
 
     if any("requirements.txt" in p for p in paths):
-        print("     requirements.txt found")
+        logger.info("     requirements.txt found")
     else:
-        print("     WARNING: requirements.txt NOT found")
+        logger.warning("     WARNING: requirements.txt NOT found")
 
     tiny = [gf.path for gf in files if len(gf.content.strip()) < 10]
     if tiny:
-        print(f"     WARNING: Suspiciously short files: {tiny}")
+        logger.warning(f"     WARNING: Suspiciously short files: {tiny}")
     else:
-        print(f"     All {len(files)} files have content")
+        logger.info(f"     All {len(files)} files have content")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -619,10 +663,10 @@ def validate_project(files: List[GeneratedFile], manifest: ProjectManifest) -> N
 # ══════════════════════════════════════════════════════════════════════════════
 
 def run_pipeline(query: str, output_dir: str = "generated_project") -> None:
-    print("=" * 60)
-    print("  Multi-Agent Software Engineering Pipeline")
-    print("=" * 60)
-    print(f"\nQuery: {query}\n")
+    logger.info("=" * 60)
+    logger.info("  Multi-Agent Software Engineering Pipeline")
+    logger.info("=" * 60)
+    logger.info(f"Query: {query}")
 
     # 1. Plan
     plan = planner_agent(query)
@@ -641,7 +685,7 @@ def run_pipeline(query: str, output_dir: str = "generated_project") -> None:
 
     for iteration in range(max_iterations):
         if iteration > 0:
-            print(f"\n--- Debug Iteration {iteration + 1} ---")
+            logger.info(f"--- Debug Iteration {iteration + 1} ---")
             
         # 4. Debug
         current_files = debugger_agent(current_files, errors=errors)
@@ -659,18 +703,18 @@ def run_pipeline(query: str, output_dir: str = "generated_project") -> None:
         )
         
         if terminal_result["success"]:
-            print("\n  No errors found, stopping iteration.")
+            logger.info("  No errors found, stopping iteration.")
             break
         else:
             errors = terminal_result["stderr"]
-            print(f"\n  Errors found, passing to next debug iteration...")
+            logger.info("  Errors found, passing to next debug iteration...")
 
     if not terminal_result["success"]:
-        print("\n  NOTE: Some install/compile checks failed after maximum iterations.")
-        print("  Review the generated project and fix errors manually.")
-        print("  stderr summary:")
+        logger.warning("  NOTE: Some install/compile checks failed after maximum iterations.")
+        logger.warning("  Review the generated project and fix errors manually.")
+        logger.warning("  stderr summary:")
         for line in terminal_result["stderr"].splitlines()[:20]:
-            print(f"    {line}")
+            logger.warning(f"    {line}")
 
     # 8. Browser Agent – smoke test the running app
     browser_result = browser_agent(
@@ -678,23 +722,22 @@ def run_pipeline(query: str, output_dir: str = "generated_project") -> None:
         run_command=manifest.run_command,
     )
 
-    print("\n" + "=" * 60)
-    print("  Pipeline complete!")
-    print("=" * 60)
-    print(f"\n  Project : {manifest.project_name}")
-    print(f"  Files   : {len(current_files)}")
-    print(f"  Folder  : {root.resolve()}")
+    logger.info("=" * 60)
+    logger.info("  Pipeline complete!")
+    logger.info("=" * 60)
+    logger.info(f"  Project : {manifest.project_name}")
+    logger.info(f"  Files   : {len(current_files)}")
+    logger.info(f"  Folder  : {root.resolve()}")
     status_icon = "OK" if terminal_result["success"] else "WARNINGS"
-    print(f"\n  Install check  : {status_icon}")
+    logger.info(f"  Install check  : {status_icon}")
     browser_icon = "OK" if browser_result["success"] else "WARNINGS"
-    print(f"  Browser tests  : {browser_icon}")
+    logger.info(f"  Browser tests  : {browser_icon}")
     if browser_result.get("screenshot_path"):
-        print(f"  Screenshot     : {browser_result['screenshot_path']}")
-    print(f"\n  To run the app:")
-    print(f"    cd {root}")
-    print(f"    {manifest.install_command}")
-    print(f"    {manifest.run_command}")
-    print()
+        logger.info(f"  Screenshot     : {browser_result['screenshot_path']}")
+    logger.info(f"  To run the app:")
+    logger.info(f"    cd {root}")
+    logger.info(f"    {manifest.install_command}")
+    logger.info(f"    {manifest.run_command}")
 
 
 
@@ -730,14 +773,14 @@ Examples:
     if args.query:
         query = args.query
     else:
-        print("Describe the project you want to build.")
-        print("Examples:")
-        print("  - A todo list app with add, complete, and delete")
-        print("  - A blog REST API with posts and comments")
-        print("  - A student grade tracker\n")
+        logger.info("Describe the project you want to build.")
+        logger.info("Examples:")
+        logger.info("  - A todo list app with add, complete, and delete")
+        logger.info("  - A blog REST API with posts and comments")
+        logger.info("  - A student grade tracker")
         query = input("Your request: ").strip()
         if not query:
-            print("No query provided. Exiting.")
+            logger.info("No query provided. Exiting.")
             sys.exit(1)
 
     run_pipeline(query, output_dir=args.output)

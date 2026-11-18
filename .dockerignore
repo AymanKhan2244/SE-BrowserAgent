@@ -1,0 +1,14 @@
+.git
+.venv
+__pycache__
+*.pyc
+node_modules
+.next
+.env
+*.ipynb
+demo.txt
+main_notebook.ipynb
+out/
+generated_projects/
+*.zip
+.github/

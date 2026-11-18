@@ -27,9 +27,9 @@ export default function NewTaskPage() {
     const params = new URLSearchParams({
       query: promptText.trim(),
       mode: selectedMode,
-      stack: techStack,
-      branch: gitBranch,
-      repo: targetRepo,
+      techStack: techStack,
+      browserTests: String(enableBrowserTests),
+      autoFix: String(enableAutoFix),
     });
     router.push(`/workspace?${params.toString()}`);
   };

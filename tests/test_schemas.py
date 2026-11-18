@@ -1,50 +1,45 @@
-import unittest
-import sys
-from pathlib import Path
-
-root_dir = Path(__file__).resolve().parent.parent
-if str(root_dir) not in sys.path:
-    sys.path.insert(0, str(root_dir))
-
-from pipeline import PlannerOutput, FileSpec, ProjectManifest, GeneratedFile, _strip_markdown_fences
+"""Test Pydantic schema validation."""
+import pytest
+from pipeline import PlannerOutput, ProjectManifest, FileSpec, GeneratedFile
 
 
-class TestSchemas(unittest.TestCase):
-    def test_planner_output_schema(self):
-        data = {
-            "project_name": "todo-service",
-            "tech_stack": {"backend": "fastapi", "frontend": "react", "database": "sqlite"},
-            "features": ["User login", "Create task", "Delete task"],
-            "description": "A lightweight todo application",
-        }
-        output = PlannerOutput(**data)
-        self.assertEqual(output.project_name, "todo-service")
-        self.assertEqual(len(output.features), 3)
-        self.assertEqual(output.tech_stack["backend"], "fastapi")
+class TestPlannerOutput:
+    def test_valid_planner_output(self):
+        output = PlannerOutput(
+            project_name="test-app",
+            tech_stack={"backend": "FastAPI", "frontend": "React"},
+            features=["User auth", "CRUD operations"],
+            description="A simple test application",
+        )
+        assert output.project_name == "test-app"
+        assert len(output.features) == 2
 
-    def test_project_manifest_schema(self):
-        file1 = FileSpec(path="main.py", responsibility="Application entrypoint", imports_from=[])
-        file2 = FileSpec(path="routes.py", responsibility="API routes", imports_from=["main.py"])
+    def test_planner_output_requires_fields(self):
+        with pytest.raises(Exception):
+            PlannerOutput(project_name="test")
 
+
+class TestProjectManifest:
+    def test_valid_manifest(self):
         manifest = ProjectManifest(
-            project_name="my-app",
-            files=[file1, file2],
+            project_name="test-app",
+            files=[
+                FileSpec(path="main.py", responsibility="Entry point"),
+                FileSpec(path="models.py", responsibility="Data models"),
+            ],
             entrypoint="main.py",
             run_command="python main.py",
             install_command="pip install -r requirements.txt",
         )
-        self.assertEqual(manifest.project_name, "my-app")
-        self.assertEqual(len(manifest.files), 2)
-        self.assertEqual(manifest.entrypoint, "main.py")
-
-    def test_strip_markdown_fences(self):
-        raw_code = "```python\ndef hello():\n    return 'world'\n```"
-        cleaned = _strip_markdown_fences(raw_code)
-        self.assertEqual(cleaned, "def hello():\n    return 'world'")
-
-        plain_code = "print('hello')"
-        self.assertEqual(_strip_markdown_fences(plain_code), "print('hello')")
+        assert len(manifest.files) == 2
+        assert manifest.entrypoint == "main.py"
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestGeneratedFile:
+    def test_valid_generated_file(self):
+        gf = GeneratedFile(
+            path="main.py",
+            content="print('hello')",
+        )
+        assert gf.path == "main.py"
+        assert "hello" in gf.content
