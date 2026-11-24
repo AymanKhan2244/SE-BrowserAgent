@@ -1,0 +1,288 @@
+/* style.css - Todo App Styling */
+
+/* -------------------------------------------------
+   Root Variables (Theme)
+--------------------------------------------------- */
+:root {
+  --font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  --bg-color: #f5f7fa;
+  --card-bg: #ffffff;
+  --primary-color: #2c7be5;
+  --primary-hover: #1a5bb8;
+  --danger-color: #e74c3c;
+  --danger-hover: #c0392b;
+  --text-color: #333333;
+  --muted-text: #777777;
+  --border-radius: 8px;
+  --shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  --transition: all 0.2s ease-in-out;
+}
+
+/* -------------------------------------------------
+   Global Reset & Base Styles
+--------------------------------------------------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  font-family: var(--font-family);
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  line-height: 1.5;
+}
+
+/* -------------------------------------------------
+   Layout Containers
+--------------------------------------------------- */
+.container {
+  max-width: 600px;
+  margin: 2rem auto;
+  padding: 0 1rem;
+}
+
+/* Card style for the main todo area */
+.todo-card {
+  background: var(--card-bg);
+  border-radius: var(--border-radius);
+  box-shadow: var(--shadow);
+  padding: 1.5rem;
+}
+
+/* -------------------------------------------------
+   Header
+--------------------------------------------------- */
+header {
+  text-align: center;
+  margin-bottom: 1.5rem;
+}
+
+header h1 {
+  font-size: 2rem;
+  color: var(--primary-color);
+}
+
+/* -------------------------------------------------
+   Input Form
+--------------------------------------------------- */
+#new-todo-form {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+#new-todo-input {
+  flex: 1;
+  padding: 0.75rem 1rem;
+  border: 1px solid #ddd;
+  border-radius: var(--border-radius);
+  font-size: 1rem;
+  transition: var(--transition);
+}
+
+#new-todo-input:focus {
+  outline: none;
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px rgba(44, 123, 229, 0.2);
+}
+
+#add-todo-btn {
+  padding: 0.75rem 1.25rem;
+  background: var(--primary-color);
+  color: #fff;
+  border: none;
+  border-radius: var(--border-radius);
+  font-size: 1rem;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+#add-todo-btn:hover,
+#add-todo-btn:focus {
+  background: var(--primary-hover);
+}
+
+/* -------------------------------------------------
+   Todo List
+--------------------------------------------------- */
+#todo-list {
+  list-style: none;
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0.5rem;
+  border-bottom: 1px solid #eee;
+  transition: var(--transition);
+}
+
+.todo-item:last-child {
+  border-bottom: none;
+}
+
+/* Checkbox */
+.todo-item input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.75rem;
+  cursor: pointer;
+}
+
+/* Text */
+.todo-text {
+  flex: 1;
+  font-size: 1rem;
+  word-break: break-word;
+}
+
+/* Completed state */
+.todo-completed .todo-text {
+  text-decoration: line-through;
+  color: var(--muted-text);
+  opacity: 0.7;
+}
+
+/* Action Buttons */
+.todo-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-left: 0.5rem;
+}
+
+.todo-actions button {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0.25rem;
+  border-radius: 4px;
+  transition: var(--transition);
+  font-size: 0.9rem;
+}
+
+/* Edit button */
+.edit-btn {
+  color: var(--primary-color);
+}
+
+.edit-btn:hover,
+.edit-btn:focus {
+  background: rgba(44, 123, 229, 0.1);
+}
+
+/* Delete button */
+.delete-btn {
+  color: var(--danger-color);
+}
+
+.delete-btn:hover,
+.delete-btn:focus {
+  background: rgba(231, 76, 60, 0.1);
+}
+
+/* -------------------------------------------------
+   Edit Mode
+--------------------------------------------------- */
+.todo-item.editing {
+  background: #f0f8ff;
+}
+
+.todo-item.editing .todo-text {
+  display: none;
+}
+
+.todo-item.editing .edit-input {
+  flex: 1;
+  padding: 0.5rem;
+  font-size: 1rem;
+  border: 1px solid #ddd;
+  border-radius: var(--border-radius);
+}
+
+/* -------------------------------------------------
+   Empty State
+--------------------------------------------------- */
+.empty-state {
+  text-align: center;
+  color: var(--muted-text);
+  padding: 2rem 0;
+  font-style: italic;
+}
+
+/* -------------------------------------------------
+   Responsive Design
+--------------------------------------------------- */
+@media (max-width: 480px) {
+  .container {
+    margin: 1rem auto;
+  }
+
+  header h1 {
+    font-size: 1.5rem;
+  }
+
+  #new-todo-form {
+    flex-direction: column;
+  }
+
+  #add-todo-btn {
+    width: 100%;
+  }
+
+  .todo-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .todo-actions {
+    margin-top: 0.5rem;
+  }
+}
+
+/* -------------------------------------------------
+   Accessibility Focus Styles
+--------------------------------------------------- */
+button:focus,
+input:focus,
+textarea:focus {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
+/* -------------------------------------------------
+   Utility Classes
+--------------------------------------------------- */
+.hidden {
+  display: none !important;
+}
+
+/* -------------------------------------------------
+   Print Styles
+--------------------------------------------------- */
+@media print {
+  body {
+    background: #fff;
+    color: #000;
+  }
+
+  .todo-card {
+    box-shadow: none;
+    border: 1px solid #000;
+  }
+
+  .todo-actions,
+  #new-todo-form {
+    display: none;
+  }
+
+  .todo-item {
+    border-bottom: 1px solid #000;
+  }
+}
