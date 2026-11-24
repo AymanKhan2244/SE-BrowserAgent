@@ -65,9 +65,9 @@ from pydantic import BaseModel, Field
 from browser_agent import browser_agent
 
 
-# ── Sandbox execution whitelist ────────────────────────────────────────────────
+# --- Sandbox execution whitelist ------------------------------------------------
 # TODO: Replace with Docker container execution for full isolation
-ALLOWED_INSTALL_COMMANDS = ["pip install", "npm install", "yarn install", "pip3 install"]
+ALLOWED_INSTALL_COMMANDS = ["pip install", "npm install", "yarn install", "pip3 install", "python -m pip install", "python3 -m pip install"]
 
 
 def _is_command_allowed(command: str) -> bool:
@@ -532,7 +532,12 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
     # --- Install dependencies ---
     if (root / "requirements.txt").exists():
         if _is_command_allowed(install_command):
-            commands.append(install_command)
+            cmd = install_command.strip()
+            # On Linux/modern Python environments (PEP 668), run pip inside current Python executable
+            if cmd.startswith("pip install") or cmd.startswith("pip3 install"):
+                sub_args = cmd.split(maxsplit=2)[-1] if len(cmd.split()) > 2 else ""
+                cmd = f'"{sys.executable}" -m pip install {sub_args}'.strip()
+            commands.append(cmd)
         else:
             logger.warning(f"     SECURITY: install command '{install_command}' not in whitelist, skipping")
     else:
@@ -541,8 +546,8 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
     # --- Compile-check every Python file ---
     py_files = list(root.rglob("*.py"))
     if py_files:
-        relative_paths = " ".join(str(p.relative_to(root)) for p in py_files)
-        commands.append(f"python -m py_compile {relative_paths}")
+        relative_paths = " ".join(f'"{p.relative_to(root)}"' for p in py_files)
+        commands.append(f'"{sys.executable}" -m py_compile {relative_paths}')
 
     for command in commands:
         logger.info(f"     $ {command}")
