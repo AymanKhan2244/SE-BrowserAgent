@@ -1,10 +1,13 @@
 import re
 import time
+import logging
 import subprocess
 import urllib.request
 import urllib.error
 from pathlib import Path
 from typing import Dict, Any, Optional
+
+logger = logging.getLogger("forgeai")
 
 
 def _detect_port(run_command: str) -> int:
@@ -75,12 +78,12 @@ def browser_agent(
     run_command: str,
     host: str = '127.0.0.1',
 ) -> Dict[str, Any]:
-    print(f'\n[6/6] Browser Agent testing the generated app...')
+    logger.info('[6/6] Browser Agent testing the generated app...')
     root = Path(project_root)
     port = _detect_port(run_command)
     url = f'http://{host}:{port}/'
-    print(f'     App URL      : {url}')
-    print(f'     Run command  : {run_command}')
+    logger.info(f'     App URL      : {url}')
+    logger.info(f'     Run command  : {run_command}')
 
     try:
         app_process = subprocess.Popen(
@@ -91,7 +94,7 @@ def browser_agent(
             stderr=subprocess.PIPE,
         )
     except Exception as exc:
-        print(f'     ERROR: Could not start the app: {exc}')
+        logger.error(f'     ERROR: Could not start the app: {exc}')
         return {
             'success': False,
             'url': url,
@@ -101,11 +104,11 @@ def browser_agent(
             'screenshot_path': None,
         }
 
-    print('     Waiting for server to be ready...', end=' ', flush=True)
+    logger.info('     Waiting for server to be ready...')
     ready = _wait_for_server(host, port, timeout=30)
     if not ready:
         app_process.kill()
-        print('TIMEOUT')
+        logger.warning('     Server wait TIMEOUT')
         return {
             'success': False,
             'url': url,
@@ -114,7 +117,7 @@ def browser_agent(
             'errors': ['Server did not start within 30 seconds.'],
             'screenshot_path': None,
         }
-    print('READY')
+    logger.info('     Server READY')
 
     screenshot_path = str(root / 'browser_test_screenshot.png')
     errors = []
@@ -148,7 +151,7 @@ def browser_agent(
             if not page_title.strip():
                 errors.append('Page title is empty - the page may not have loaded correctly.')
             else:
-                print(f'     Page title   : {page_title}')
+                logger.info(f'     Page title   : {page_title}')
 
             try:
                 body_text = page.locator('body').inner_text(timeout=5000)
@@ -158,7 +161,7 @@ def browser_agent(
                 errors.append('Could not read page body content.')
 
             page.screenshot(path=screenshot_path, full_page=True)
-            print(f'     Screenshot   : {screenshot_path}')
+            logger.info(f'     Screenshot   : {screenshot_path}')
 
             context.close()
             browser.close()
@@ -176,11 +179,11 @@ def browser_agent(
 
     success = len(errors) == 0
     if success:
-        print('     All smoke tests passed!')
+        logger.info('     All smoke tests passed!')
     else:
-        print(f'     {len(errors)} smoke test(s) failed:')
+        logger.warning(f'     {len(errors)} smoke test(s) failed:')
         for err in errors:
-            print(f'       - {err}')
+            logger.warning(f'       - {err}')
 
     return {
         'success': success,

@@ -1,2 +1,2 @@
-def main() -> None:
-    print("Hello from se-browseragent!")
+"""SE BrowserAgent — Multi-Agent Software Engineering Pipeline."""
+__version__ = "2.5.0"
