@@ -16,11 +16,12 @@ Run:
 
 import os
 import sys
+import json
 import argparse
 import logging
 import zipfile
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger("forgeai")
 
@@ -196,93 +197,181 @@ def architect_agent(plan: PlannerOutput) -> ProjectManifest:
 # ══════════════════════════════════════════════════════════════════════════════
 
 CODING_PROMPT = ChatPromptTemplate.from_template(
-    """You are a Senior Full-Stack Engineer. Write the COMPLETE source code for the file
-described below. The code must be production-ready and immediately executable.
+    """You are a Principal Full-Stack Software Engineer with 20+ years of experience.
+Your job is to generate flawless, production-ready, immediately executable source code
+for the single file specified below.
 
 =========================================================
-PROJECT OVERVIEW
+PROJECT OVERVIEW & SPECIFICATION
 =========================================================
-{project_overview}
+Project Name: {project_name}
+Description : {project_description}
+Tech Stack  : {tech_stack}
+Features    :
+{features}
+Entrypoint  : {entrypoint}
+Run Command : {run_command}
 
 =========================================================
-ALL FILES IN THE PROJECT
+PROJECT ARCHITECTURE (ALL FILES)
 =========================================================
 {all_files}
 
 =========================================================
-ALREADY GENERATED FILES (for context)
+PREVIOUSLY GENERATED FILES (GROUND TRUTH CONTEXT)
+Use these exact signatures, class names, functions, models, and endpoints:
 =========================================================
 {context_files}
 
 =========================================================
-FILE TO WRITE NOW
+TARGET FILE TO IMPLEMENT
 =========================================================
-Path        : {file_path}
-Responsibility: {responsibility}
-May import from: {imports_from}
+File Path      : {file_path}
+Responsibility : {responsibility}
+Direct Imports : {imports_from}
 
 =========================================================
-STRICT RULES
+STRICT ACCURACY & PRODUCTION QUALITY RULES
 =========================================================
-- Return ONLY the raw source code - no markdown fences (no backtick blocks), no explanations.
-- The code must be complete and runnable - no placeholders, no TODOs, no ellipsis.
-- Use type hints/types, proper docstrings/comments, and error handling.
-- For dependency files (e.g., requirements.txt, package.json): list required packages accurately based on the stack.
-- For README.md: include setup, install, and run instructions.
-- If no database was requested, DO NOT use a database (use in-memory lists/dicts or mocks).
-- Ensure cross-origin requests (CORS) are properly handled if separating frontend and backend.
-- CRITICAL: The entrypoint file (e.g., app.py, main.py, index.js) MUST explicitly import and register all routes, blueprints, or controllers. Do not just import the file; you must actively register the routes with the application instance to prevent 404 errors.
-- CRITICAL: Ensure exact naming consistency for functions, variables, and models across imported files.
+1. ZERO COMPILATION / RUNTIME ERRORS:
+   - Ensure syntactically flawless code for the target language.
+   - For Python: Include all necessary imports from the standard library or dependencies.
+   - Never import from files or modules that do not exist in the project or are not standard packages.
+   - Ensure complete type hints, function docstrings, and robust exception handling.
+
+2. ABSOLUTE COMPLETENESS - NO SHORTCUTS:
+   - Write 100% complete, fully implemented logic.
+   - STRICTLY FORBIDDEN: `TODO`, `pass` placeholders, `...`, or `# implement here`.
+   - Implement real, functional helper functions, algorithms, and business logic.
+
+3. ARCHITECTURAL & INTER-FILE ACCURACY:
+   - Cross-File Contract: If importing from an already generated file, use the EXACT class names, function names, and variable names present in "PREVIOUSLY GENERATED FILES".
+   - Entrypoint Wiring: If this is an entrypoint file (e.g., `main.py`, `app.py`, `index.js`, `server.js`):
+     * You MUST actively instantiate the application, register/include all routers, controllers, blueprints, or routes.
+     * Configure CORS middleware (allow origins *, allow methods *, allow headers *).
+     * Provide a health/root endpoint (e.g., @app.get("/") returning status ok).
+   - Static / UI Files: If writing HTML/CSS/JS, ensure all script tags, stylesheets, and fetch/API endpoints match the exact backend routes and paths defined in the project.
+
+4. DEPENDENCY & STACK CONSTRAINTS:
+   - If this is `requirements.txt`: List exact, modern, compatible package versions for every external library imported across the project (e.g. fastapi>=0.100.0, uvicorn>=0.23.0). Do not include Python standard library modules (e.g. sqlite3, sys, math, os, re, json, pathlib).
+   - If no database was requested: DO NOT use SQL/Postgres/Mongo. Implement thread-safe in-memory data structures (dictionaries, lists) or file-based JSON storage.
+
+5. OUTPUT FORMAT:
+   - Return ONLY the raw source code of the file.
+   - Do NOT wrap code in markdown fences (no backtick blocks ```).
+   - Do NOT include markdown commentary, conversational notes, or explanations before or after the code.
 """
 )
 
+def _sort_files_by_dependencies(files: List[FileSpec]) -> List[FileSpec]:
+    """
+    Topologically sort files so foundational dependencies (models, utilities, schemas)
+    are generated before files that import them (routes, services, entrypoints).
+    """
+    file_map = {f.path: f for f in files}
+    ordered: List[FileSpec] = []
+    visited = set()
+    visiting = set()
+
+    def visit(path: str):
+        if path in visiting or path not in file_map or path in visited:
+            return
+        visiting.add(path)
+        spec = file_map[path]
+        for dep in spec.imports_from:
+            if dep in file_map and dep not in visited:
+                visit(dep)
+        visiting.remove(path)
+        visited.add(path)
+        ordered.append(spec)
+
+    for f in files:
+        if f.path not in visited:
+            visit(f.path)
+
+    # Ensure dependency manifests like requirements.txt or package.json are evaluated last
+    # so they can accurately scan all generated code if needed
+    dep_names = {"requirements.txt", "package.json", "setup.py", "pyproject.toml", "README.md"}
+    code_files = [f for f in ordered if Path(f.path).name not in dep_names]
+    meta_files = [f for f in ordered if Path(f.path).name in dep_names]
+    return code_files + meta_files
+
+
 def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[GeneratedFile]:
-    logger.info(f"[3/4] Coding Agent generating {len(manifest.files)} files...")
-    project_overview = (
-        f"Project: {manifest.project_name}\n"
-        f"Description: {plan.description}\n"
-        f"Tech Stack: {plan.tech_stack}\n"
-        f"Entrypoint: {manifest.entrypoint}\n"
-        f"Run: {manifest.run_command}"
-    )
+    logger.info(f"[3/4] Coding Agent generating {len(manifest.files)} files with high-precision context...")
+    features_txt = "\n".join(f"  - {f}" for f in plan.features) if plan.features else "  - Core application functionality"
     all_files_txt = "\n".join(
-        f"  {f.path}  ->  {f.responsibility}" for f in manifest.files
+        f"  {f.path}  ->  {f.responsibility} (imports: {', '.join(f.imports_from) or 'none'})"
+        for f in manifest.files
     )
+
+    # Sort files topologically so foundational files are created first
+    ordered_specs = _sort_files_by_dependencies(manifest.files)
 
     generated: List[GeneratedFile] = []
-    for i, file_spec in enumerate(manifest.files, 1):
-        logger.info(f"     [{i:02d}/{len(manifest.files):02d}] Generating {file_spec.path} ...")
-        
-        # Build context from previously generated files
-        context_files = ""
-        for gf in generated:
-            if gf.path in file_spec.imports_from or any(dep in gf.path for dep in file_spec.imports_from):
-                context_files += f"\n--- {gf.path} ---\n{gf.content}\n"
-        if not context_files:
-            context_files = "(No dependencies generated yet or no dependencies specified.)"
+    generated_map: Dict[str, GeneratedFile] = {}
 
-        try:
-            response = (CODING_PROMPT | llm_coder).invoke(
-                {
-                    "project_overview": project_overview,
-                    "all_files": all_files_txt,
-                    "context_files": context_files,
-                    "file_path": file_spec.path,
-                    "responsibility": file_spec.responsibility,
-                    "imports_from": ", ".join(file_spec.imports_from) or "none",
-                }
-            )
-            content = response.content.strip()
-            # Strip accidental markdown code fences if the model adds them
-            if content.startswith("```"):
-                lines = content.splitlines()
-                content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
-            generated.append(GeneratedFile(path=file_spec.path, content=content))
-            logger.info(f"     [{i:02d}/{len(manifest.files):02d}] {file_spec.path} OK")
-        except Exception as exc:
-            logger.error(f"     [{i:02d}/{len(manifest.files):02d}] {file_spec.path} FAILED  ({exc})")
-            generated.append(GeneratedFile(path=file_spec.path, content=f"# Generation failed: {exc}\n"))
-    return generated
+    for i, file_spec in enumerate(ordered_specs, 1):
+        logger.info(f"     [{i:02d}/{len(ordered_specs):02d}] Generating {file_spec.path} ...")
+
+        # Build detailed context from relevant previously generated files
+        context_parts = []
+        for path, gf in generated_map.items():
+            # Include files explicitly imported, or shared core modules (models/schemas/utils)
+            is_direct_dep = (path in file_spec.imports_from) or any(d in path for d in file_spec.imports_from)
+            is_core_module = any(k in path.lower() for k in ["model", "schema", "config", "util", "types", "database"])
+            if is_direct_dep or is_core_module:
+                content_preview = gf.content
+                if len(content_preview) > 3500:
+                    content_preview = content_preview[:3500] + "\n# ... (truncated for length)"
+                context_parts.append(f"--- {gf.path} ---\n{content_preview}")
+
+        context_files = "\n\n".join(context_parts) if context_parts else "(No prior dependencies generated yet.)"
+
+        max_attempts = 2
+        content = ""
+        for attempt in range(max_attempts):
+            try:
+                response = (CODING_PROMPT | llm_coder).invoke(
+                    {
+                        "project_name": manifest.project_name,
+                        "project_description": plan.description,
+                        "tech_stack": json.dumps(plan.tech_stack) if isinstance(plan.tech_stack, dict) else str(plan.tech_stack),
+                        "features": features_txt,
+                        "entrypoint": manifest.entrypoint,
+                        "run_command": manifest.run_command,
+                        "all_files": all_files_txt,
+                        "context_files": context_files,
+                        "file_path": file_spec.path,
+                        "responsibility": file_spec.responsibility,
+                        "imports_from": ", ".join(file_spec.imports_from) or "none",
+                    }
+                )
+                raw_text = response.content.strip()
+                content = _strip_markdown_fences(raw_text)
+                if len(content) > 0:
+                    break
+            except Exception as exc:
+                logger.warning(f"     [{i:02d}/{len(ordered_specs):02d}] Attempt {attempt + 1} failed for {file_spec.path}: {exc}")
+                if attempt == max_attempts - 1:
+                    content = f"# Generation failed: {exc}\n"
+
+        gf = GeneratedFile(path=file_spec.path, content=content)
+        generated.append(gf)
+        generated_map[file_spec.path] = gf
+        logger.info(f"     [{i:02d}/{len(ordered_specs):02d}] {file_spec.path} OK ({len(content)} bytes)")
+
+    # Preserve original manifest file order in the final output
+    manifest_paths = [f.path for f in manifest.files]
+    final_output = []
+    for path in manifest_paths:
+        if path in generated_map:
+            final_output.append(generated_map[path])
+        else:
+            # Fallback if any file was somehow missed
+            final_output.append(GeneratedFile(path=path, content=""))
+
+    return final_output
 
 
 # ══════════════════════════════════════════════════════════════════════════════
