@@ -20,7 +20,7 @@ import argparse
 import logging
 import zipfile
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 logger = logging.getLogger("forgeai")
 
