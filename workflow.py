@@ -308,13 +308,34 @@ NODE_START_MESSAGES = {
     "validate_agent": ("[VALIDATOR] Running final validation...", "on-surface"),
 }
 
-# ── Frontend HTML Route Helpers ───────────────────────────────────────────────
+# ── Frontend Static and Page Route Helpers ────────────────────────────────────
+
+_OUT_DIR = Path(__file__).parent / "out"
+
+def _serve_next_file(path_str: str) -> Optional[FileResponse]:
+    """Check if a file exists in the Next.js exported directory."""
+    if not _OUT_DIR.exists():
+        return None
+    candidate = (_OUT_DIR / path_str.lstrip("/")).resolve()
+    if is_safe_path(_OUT_DIR, candidate) and candidate.is_file():
+        media_type = None
+        if candidate.suffix == ".txt":
+            media_type = "text/plain; charset=utf-8"
+        elif candidate.suffix == ".html":
+            media_type = "text/html; charset=utf-8"
+        elif candidate.suffix == ".json":
+            media_type = "application/json"
+        elif candidate.suffix == ".js":
+            media_type = "application/javascript"
+        elif candidate.suffix == ".css":
+            media_type = "text/css"
+        return FileResponse(str(candidate), media_type=media_type)
+    return None
 
 def _serve_next_page(page: str) -> HTMLResponse:
-    out_dir = Path(__file__).parent / "out"
-    html_path = out_dir / page
+    html_path = _OUT_DIR / page
     if not html_path.exists():
-        html_path = out_dir / page.replace(".html", "") / "index.html"
+        html_path = _OUT_DIR / page.replace(".html", "") / "index.html"
     if not html_path.exists():
         return HTMLResponse("<h1>Page not found — run <code>npm run build</code></h1>", status_code=404)
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
@@ -342,6 +363,9 @@ async def serve_agent_workspace():
 @app.get("/code", response_class=HTMLResponse)
 async def serve_code():
     return _serve_next_page("code.html")
+
+# ── Next.js App Router RSC and Page Fallback ──────────────────────────────────
+# Placed after all explicit /api routes (at end of file) to avoid intercepting API endpoints
 
 # ── System Endpoints ──────────────────────────────────────────────────────────
 
@@ -831,6 +855,40 @@ async def serve_preview(session_id: str, path: str = ""):
         </html>
         """
     )
+
+
+# ── Next.js App Router RSC and Static Fallback ────────────────────────────────
+@app.get("/{full_path:path}")
+async def serve_static_or_rsc_fallback(full_path: str):
+    """
+    Handle Next.js App Router client-side navigation (RSC .txt files, e.g. /workspace.txt?_rsc=...)
+    and direct subpaths or assets without interfering with API endpoints.
+    """
+    if full_path.startswith("api/") or full_path.startswith("preview/"):
+        raise HTTPException(status_code=404, detail="Endpoint not found")
+
+    # 1. Check direct file match in out/ (e.g. workspace.txt, favicon.ico, etc.)
+    file_resp = _serve_next_file(full_path)
+    if file_resp:
+        return file_resp
+
+    # 2. Check if it's an HTML page path without .html (e.g. /workspace -> workspace.html)
+    page_resp = _serve_next_file(f"{full_path}.html")
+    if page_resp:
+        return page_resp
+
+    # 3. Check if it's a directory with index.html
+    idx_resp = _serve_next_file(f"{full_path}/index.html")
+    if idx_resp:
+        return idx_resp
+
+    # 4. Fallback to 404 page if available
+    fallback_404 = _OUT_DIR / "404.html"
+    if fallback_404.exists():
+        return HTMLResponse(fallback_404.read_text(encoding="utf-8"), status_code=404)
+
+    return HTMLResponse("<h1>404 Not Found</h1>", status_code=404)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Entry Point

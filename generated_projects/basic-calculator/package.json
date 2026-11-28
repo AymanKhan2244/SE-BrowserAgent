@@ -1,0 +1,12 @@
+{
+  "name": "basic-calculator",
+  "version": "1.0.0",
+  "description": "A simple web-based calculator built with HTML, CSS, and vanilla JavaScript.",
+  "private": true,
+  "scripts": {
+    "start": "http-server . -p 8080 -c-1"
+  },
+  "devDependencies": {
+    "http-server": "^14.1.1"
+  }
+}
