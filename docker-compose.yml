@@ -1,0 +1,5 @@
+services:
+  sandboxed-app:
+  image: python:3.13-slim
+  runtime: runsc
+  command: python -c "print('running safely inside gVisor')"
