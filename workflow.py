@@ -306,8 +306,11 @@ app.add_middleware(
 
 # Serve Next.js static assets if present
 _NEXT_STATIC = Path(__file__).parent / "out" / "_next"
+if not _NEXT_STATIC.exists():
+    _NEXT_STATIC = Path(__file__).parent / ".next" / "static"
 if _NEXT_STATIC.exists():
-    app.mount("/_next", StaticFiles(directory=str(_NEXT_STATIC)), name="next_assets")
+    app.mount("/_next/static", StaticFiles(directory=str(_NEXT_STATIC)), name="next_static_assets")
+    app.mount("/_next", StaticFiles(directory=str(_NEXT_STATIC.parent if _NEXT_STATIC.name == "static" else _NEXT_STATIC)), name="next_assets")
 
 sessions: Dict[str, Dict[str, Any]] = {}  # In-memory fallback (session_manager is primary)
 OUTPUT_BASE = settings.output_base
@@ -338,13 +341,17 @@ NODE_START_MESSAGES = {
 # ── Frontend HTML Route Helpers ───────────────────────────────────────────────
 
 def _serve_next_page(page: str) -> HTMLResponse:
-    out_dir = Path(__file__).parent / "out"
-    html_path = out_dir / page
-    if not html_path.exists():
-        html_path = out_dir / page.replace(".html", "") / "index.html"
-    if not html_path.exists():
-        return HTMLResponse("<h1>Page not found — run <code>npm run build</code></h1>", status_code=404)
-    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+    candidates = [
+        Path(__file__).parent / "out" / page,
+        Path(__file__).parent / "out" / page.replace(".html", "") / "index.html",
+        Path(__file__).parent / ".next" / "server" / "app" / page,
+        Path(__file__).parent / ".next" / "server" / "app" / page.replace(".html", "") / "index.html",
+    ]
+    for html_path in candidates:
+        if html_path.exists() and html_path.is_file():
+            return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+    return HTMLResponse("<h1>Page not found — run <code>npm run build</code></h1>", status_code=404)
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_home():

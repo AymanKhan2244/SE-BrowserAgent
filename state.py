@@ -52,8 +52,10 @@ class RedisBackend(StateBackend):
     def __init__(self, url: str = "redis://localhost:6379/0"):
         if not HAS_REDIS:
             raise RuntimeError("redis package not installed")
-        self._client = redis.from_url(url, decode_responses=True)
+        self._client = redis.from_url(url, decode_responses=True, socket_connect_timeout=2)
         self._prefix = "forgeai:"
+        # Test connection immediately so caller can catch and fallback
+        self._client.ping()
         logger.info(f"Redis state backend connected: {url}")
 
     def _key(self, key: str) -> str:
@@ -135,14 +137,13 @@ class InMemoryBackend(StateBackend):
 
 
 def create_backend(redis_url: str = "") -> StateBackend:
-    """Create the best available state backend."""
+    """Create the best available state backend. Falls back to in-memory if Redis is unreachable."""
     if redis_url and HAS_REDIS:
         try:
             backend = RedisBackend(redis_url)
-            backend.health_check()  # Test connectivity
             return backend
         except Exception as e:
-            logger.warning(f"Redis connection failed ({e}), falling back to in-memory")
+            logger.warning(f"Redis unavailable ({e}), automatically falling back to in-memory state store")
     return InMemoryBackend()
 
 
