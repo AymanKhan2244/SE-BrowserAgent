@@ -43,15 +43,30 @@ from starlette.responses import StreamingResponse
 from dotenv import load_dotenv
 
 # ══════════════════════════════════════════════════════════════════════════════
+# Production Modules
+# ══════════════════════════════════════════════════════════════════════════════
+
+from config import settings
+from auth import AuthMiddleware, session_ownership, User
+from state import create_backend, SessionManager
+from sandbox import is_ssrf_safe, SandboxConfig
+from observability import setup_logging, metrics
+from llm_provider import setup_providers
+
+# ══════════════════════════════════════════════════════════════════════════════
 # Logging & Environment Setup
 # ══════════════════════════════════════════════════════════════════════════════
 
 load_dotenv()
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-)
+# Use structured logging in non-debug mode
+if not settings.debug:
+    setup_logging(level=settings.log_level, json_output=True)
+else:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    )
 logger = logging.getLogger("forgeai")
 
 # Rate limiting (optional via slowapi)
@@ -59,7 +74,7 @@ try:
     from slowapi import Limiter, _rate_limit_exceeded_handler
     from slowapi.util import get_remote_address
     from slowapi.errors import RateLimitExceeded
-    limiter = Limiter(key_func=get_remote_address)
+    limiter = Limiter(key_func=get_remote_address, default_limits=[settings.rate_limit_default])
     HAS_SLOWAPI = True
 except ImportError:
     limiter = None
@@ -69,21 +84,33 @@ except ImportError:
 # Security Configuration
 # ══════════════════════════════════════════════════════════════════════════════
 
-ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "http://localhost:8000",
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:8000",
-]
+ALLOWED_ORIGINS = settings.allowed_origins
 
-API_KEY = os.getenv("FORGEAI_API_KEY", "").strip()
+# Initialize auth middleware
+auth = AuthMiddleware(
+    api_key=settings.forgeai_api_key,
+    jwt_secret=settings.jwt_secret,
+    jwt_algorithm=settings.jwt_algorithm,
+)
+
+# Initialize state backend
+state_backend = create_backend(settings.redis_url)
+session_manager = SessionManager(state_backend)
+
+# Initialize LLM provider manager
+llm_manager = setup_providers(
+    groq_keys=settings.effective_groq_keys,
+    default_model=settings.default_model,
+    fallback_model=settings.fallback_model,
+    temperature=settings.llm_temperature,
+    openai_key=settings.openai_api_key,
+    anthropic_key=settings.anthropic_api_key,
+    google_key=settings.google_api_key,
+)
 
 async def verify_api_key(request: Request):
-    """Optional API key verification for protected environments."""
-    if API_KEY:
-        header_key = request.headers.get("X-API-Key", "").strip()
-        if header_key != API_KEY:
-            raise HTTPException(status_code=401, detail="Invalid or missing API key")
+    """Authenticate request using the new auth middleware."""
+    return await auth(request)
 
 def is_safe_path(base_dir: Path, target_path: Path) -> bool:
     """Ensure that the resolved target path is safely contained within base_dir."""
@@ -261,7 +288,7 @@ graph = build.compile()
 app = FastAPI(
     title="ForgeAI",
     description="Multi-Agent Software Engineering Orchestration Engine",
-    version="2.5.0",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
@@ -282,8 +309,8 @@ _NEXT_STATIC = Path(__file__).parent / "out" / "_next"
 if _NEXT_STATIC.exists():
     app.mount("/_next", StaticFiles(directory=str(_NEXT_STATIC)), name="next_assets")
 
-sessions: Dict[str, Dict[str, Any]] = {}
-OUTPUT_BASE = Path("generated_projects")
+sessions: Dict[str, Dict[str, Any]] = {}  # In-memory fallback (session_manager is primary)
+OUTPUT_BASE = settings.output_base
 OUTPUT_BASE.mkdir(exist_ok=True)
 
 NODE_AGENT_MAP = {
@@ -347,8 +374,23 @@ async def serve_code():
 
 @app.get("/api/health")
 async def health_check():
-    """Service health and version status."""
-    return {"status": "ok", "service": "ForgeAI Multi-Agent Pipeline", "version": "2.5.0"}
+    """Service health, version, and dependency status."""
+    state_health = session_manager.health_check()
+    return {
+        "status": "ok",
+        "service": "ForgeAI Multi-Agent Pipeline",
+        "version": "3.0.0",
+        "state_backend": state_health,
+        "auth_mode": "jwt" if settings.jwt_secret else ("api_key" if settings.forgeai_api_key else "open"),
+        "sandbox_enabled": settings.sandbox_enabled,
+        "active_previews": len([r for r in registry.values() if r.is_alive]),
+    }
+
+@app.get("/api/metrics")
+async def get_metrics(request: Request):
+    """Prometheus-style application metrics."""
+    await verify_api_key(request)
+    return metrics.to_dict()
 
 @app.get("/api/forge/projects")
 async def list_projects():
@@ -383,9 +425,13 @@ async def forge_stream(
     """
     SSE endpoint running the full LangGraph pipeline and streaming real-time events.
     """
-    await verify_api_key(request)
+    user = await verify_api_key(request)
 
     session_id = str(uuid.uuid4())[:8]
+    if user:
+        session_ownership.register(session_id, user.user_id)
+    metrics.pipeline_runs.inc()
+    pipeline_start_time = asyncio.get_event_loop().time()
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -545,14 +591,25 @@ async def forge_stream(
             browser_result = accumulated_state.get("browser_result", {})
             output_dir = accumulated_state.get("output_dir", "")
 
-            sessions[session_id] = {
-                "files": current_files,
-                "manifest": manifest,
-                "plan": plan,
+            session_payload = {
+                "files": [
+                    {"path": gf.path if hasattr(gf, "path") else gf["path"], "content": gf.content if hasattr(gf, "content") else gf["content"]}
+                    for gf in current_files
+                ],
+                "manifest": manifest.model_dump() if hasattr(manifest, "model_dump") else (manifest.dict() if hasattr(manifest, "dict") else str(manifest)),
+                "plan": plan.model_dump() if hasattr(plan, "model_dump") else (plan.dict() if hasattr(plan, "dict") else str(plan)),
                 "output_dir": output_dir,
                 "terminal_result": terminal_result,
                 "browser_result": browser_result,
             }
+            sessions[session_id] = session_payload
+            try:
+                session_manager.create_session(session_id, session_payload)
+            except Exception as e:
+                logger.warning(f"Could not persist session to state backend: {e}")
+
+            duration_s = asyncio.get_event_loop().time() - pipeline_start_time
+            metrics.pipeline_duration.observe(duration_s)
 
             project_name = plan.project_name if plan else "unknown"
             emit_log(f"\n[SYSTEM] Pipeline complete! Project: {project_name}", "tertiary")
@@ -790,8 +847,12 @@ async def serve_preview(session_id: str, path: str = ""):
     """Reverse proxy to running preview process or serve static build."""
     instance = registry.get(session_id)
     if instance and instance.is_alive:
+        target_url = f"http://127.0.0.1:{instance.port}/{path}"
+        # Validate SSRF safety
+        if not is_ssrf_safe(target_url):
+            raise HTTPException(status_code=400, detail="Target URL failed security check")
+
         import urllib.request
-        target_url = f"http://localhost:{instance.port}/{path}"
         try:
             req = urllib.request.Request(target_url)
             with urllib.request.urlopen(req, timeout=4) as response:

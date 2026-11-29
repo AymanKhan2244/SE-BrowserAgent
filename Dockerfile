@@ -16,7 +16,7 @@ WORKDIR /app
 
 # Install system dependencies for Playwright
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget gnupg2 \
+    wget gnupg2 curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
@@ -26,6 +26,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 # Copy application code
 COPY workflow.py pipeline.py browser_agent.py ./
+COPY config.py auth.py sandbox.py state.py observability.py llm_provider.py ./
 COPY src/ src/
 COPY nginx.conf ./
 
@@ -34,6 +35,11 @@ COPY --from=frontend-build /app/out ./out
 
 # Create output directory
 RUN mkdir -p generated_projects
+
+# Non-root user for security
+RUN groupadd -r forgeai && useradd -r -g forgeai -d /app forgeai \
+    && chown -R forgeai:forgeai /app
+USER forgeai
 
 # Environment
 ENV HOST=0.0.0.0

@@ -1,6 +1,6 @@
 [project]
 name = "se-browseragent"
-version = "2.5.0"
+version = "3.0.0"
 description = "Multi-Agent Software Engineering Pipeline with LangGraph, Playwright, and FastAPI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,12 +14,37 @@ dependencies = [
     "langchain-core>=0.3.0",
     "langgraph>=0.2.0",
     "pydantic>=2.9.0",
+    "pydantic-settings>=2.0.0",
     "playwright>=1.48.0",
     "beautifulsoup4>=4.12.0",
     "lxml>=5.0.0",
     "slowapi>=0.1.9",
     "langchain-community>=0.2.0",
     "typing-extensions>=4.12.0",
+    "PyJWT>=2.8.0",
+    "redis>=5.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
+    "pytest-cov>=4.0.0",
+    "ruff>=0.4.0",
 ]
+openai = ["langchain-openai>=0.1.0"]
+anthropic = ["langchain-anthropic>=0.1.0"]
+google = ["langchain-google-genai>=1.0.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "integration: marks integration tests (deselect with '-m not integration')",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+select = ["E", "W", "F", "I"]
+ignore = ["E501"]

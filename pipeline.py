@@ -547,27 +547,18 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
     for command in commands:
         logger.info(f"     $ {command}")
         try:
-            result = subprocess.run(
-                command,
-                cwd=str(root),
-                shell=True,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            stdout_logs.append(f"\n===== {command} =====\n{result.stdout}")
-            stderr_logs.append(f"\n===== {command} =====\n{result.stderr}")
-            if result.returncode != 0:
-                final_exit_code = result.returncode
-                logger.error(f"     FAILED (exit {result.returncode})")
-                if result.stderr:
-                    logger.error(f"     {result.stderr[:300]}")
+            from sandbox import run_in_sandbox, SandboxConfig
+            # Execute through the sandbox engine (Docker if available, host with guards otherwise)
+            res = run_in_sandbox(str(root), command, SandboxConfig(timeout=120))
+            stdout_logs.append(f"\n===== {command} =====\n{res['stdout']}")
+            stderr_logs.append(f"\n===== {command} =====\n{res['stderr']}")
+            if not res["success"]:
+                final_exit_code = res["exit_code"] if res["exit_code"] != 0 else -1
+                logger.error(f"     FAILED (exit {final_exit_code}) [runner: {res.get('executed_in')}]")
+                if res["stderr"]:
+                    logger.error(f"     {res['stderr'][:300]}")
             else:
-                logger.info("     OK")
-        except subprocess.TimeoutExpired:
-            stderr_logs.append(f"\n===== {command} =====\nTIMEOUT")
-            final_exit_code = -1
-            logger.error("     TIMEOUT")
+                logger.info(f"     OK [runner: {res.get('executed_in')}]")
         except Exception as exc:
             stderr_logs.append(f"\n===== {command} =====\n{exc}")
             final_exit_code = -1

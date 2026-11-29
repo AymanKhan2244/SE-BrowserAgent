@@ -1,5 +1,58 @@
+version: "3.9"
+
 services:
-  sandboxed-app:
-  image: python:3.13-slim
-  runtime: runsc
-  command: python -c "print('running safely inside gVisor')"
+  # ── ForgeAI Application ──
+  forgeai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - REDIS_URL=redis://redis:6379/0
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_API_KEY1=${GROQ_API_KEY1:-}
+      - GROQ_API_KEY2=${GROQ_API_KEY2:-}
+      - GROQ_API_KEY3=${GROQ_API_KEY3:-}
+      - GROQ_API_KEY4=${GROQ_API_KEY4:-}
+      - FORGEAI_API_KEY=${FORGEAI_API_KEY:-}
+      - JWT_SECRET=${JWT_SECRET:-}
+      - SANDBOX_ENABLED=${SANDBOX_ENABLED:-true}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    env_file:
+      - .env
+    volumes:
+      - generated_projects:/app/generated_projects
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  # ── Redis (State Persistence & Pub/Sub) ──
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  generated_projects:
+    driver: local
+  redis_data:
+    driver: local
