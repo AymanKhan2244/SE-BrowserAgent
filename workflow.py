@@ -305,12 +305,19 @@ app.add_middleware(
 )
 
 # Serve Next.js static assets if present
-_NEXT_STATIC = Path(__file__).parent / "out" / "_next"
-if not _NEXT_STATIC.exists():
-    _NEXT_STATIC = Path(__file__).parent / ".next" / "static"
-if _NEXT_STATIC.exists():
-    app.mount("/_next/static", StaticFiles(directory=str(_NEXT_STATIC)), name="next_static_assets")
-    app.mount("/_next", StaticFiles(directory=str(_NEXT_STATIC.parent if _NEXT_STATIC.name == "static" else _NEXT_STATIC)), name="next_assets")
+# Check .next/static first (contains complete full-bundle build artifacts) then fallback to out/_next
+_STATIC_DIR = Path(__file__).parent / ".next" / "static"
+if not _STATIC_DIR.exists():
+    _STATIC_DIR = Path(__file__).parent / "out" / "_next" / "static"
+
+if _STATIC_DIR.exists():
+    app.mount("/_next/static", StaticFiles(directory=str(_STATIC_DIR)), name="next_static_assets")
+
+_NEXT_ROOT = Path(__file__).parent / ".next"
+if not _NEXT_ROOT.exists():
+    _NEXT_ROOT = Path(__file__).parent / "out" / "_next"
+if _NEXT_ROOT.exists():
+    app.mount("/_next", StaticFiles(directory=str(_NEXT_ROOT)), name="next_root_assets")
 
 sessions: Dict[str, Dict[str, Any]] = {}  # In-memory fallback (session_manager is primary)
 OUTPUT_BASE = settings.output_base
