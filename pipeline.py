@@ -53,10 +53,10 @@ if coder_key:
 if debugger_key:
     os.environ["GROQ_API_KEY4"] = debugger_key
 
-llm_planner = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=planner_key)
-llm_architect = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=architect_key)
-llm_coder = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=coder_key)
-llm_debugger = ChatGroq(model="llama-3.3-70b-versatile", temperature=0.2, api_key=debugger_key)
+llm_planner = ChatGroq(model="openai/gpt-oss-20b", temperature=0.2, api_key=planner_key)
+llm_architect = ChatGroq(model="openai/gpt-oss-20b", temperature=0.2, api_key=architect_key)
+llm_coder = ChatGroq(model="openai/gpt-oss-20b", temperature=0.2, api_key=coder_key)
+llm_debugger = ChatGroq(model="openai/gpt-oss-20b", temperature=0.2, api_key=debugger_key)
 # ── LLM setup ──────────────────────────────────────────────────────────────────
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
