@@ -67,6 +67,28 @@ from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
 
+ALLOWED_INSTALL_COMMANDS = [
+    "pip install",
+    "npm install",
+    "yarn install",
+    "pip3 install",
+    "python -m pip install",
+    "python3 -m pip install",
+]
+
+
+def _is_command_allowed(command: str) -> bool:
+    """Check if the command starts with an allowed install prefix."""
+    return any(command.strip().startswith(prefix) for prefix in ALLOWED_INSTALL_COMMANDS)
+
+
+def _validate_cwd(cwd: str, expected_base: str) -> bool:
+    """Verify the working directory is under the expected project base."""
+    cwd_resolved = Path(cwd).resolve()
+    base_resolved = Path(expected_base).resolve()
+    return cwd_resolved.is_relative_to(base_resolved)
+
+
 
 
 # ══════════════════════════════════════════════════════════════════════════════

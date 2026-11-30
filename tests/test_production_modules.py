@@ -11,6 +11,7 @@ Covers:
 
 import pytest
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -36,7 +37,7 @@ class TestSandboxAndSSRF:
         test_file.write_text("print('sandbox_test_ok')")
         
         cfg = SandboxConfig(enabled=False, timeout=10)
-        res = run_in_sandbox(str(tmp_path), "python hello.py", cfg)
+        res = run_in_sandbox(str(tmp_path), f'"{sys.executable}" hello.py', cfg)
         assert res["success"] is True
         assert "sandbox_test_ok" in res["stdout"]
 
@@ -60,7 +61,7 @@ class TestAuthAndTenancy:
 
     @pytest.mark.skipif(not HAS_PYJWT, reason="PyJWT not installed in current env")
     def test_jwt_create_and_decode(self):
-        secret = "test-secret-key-12345678"
+        secret = "test-secret-key-1234567890-abcdef"
         token = create_token(user_id="user-123", email="user@example.com", secret=secret, expiry_minutes=10)
         user = decode_token(token, secret=secret)
         assert user is not None
