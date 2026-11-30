@@ -14,6 +14,7 @@ Run:
   python pipeline.py --query "..." --output ./my_project
 """
 
+from browser_agent import browser_agent
 import os
 import sys
 import json
@@ -569,6 +570,7 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
 
     # --- Validate cwd is under a known safe base ---
     projects_base = str(Path("generated_projects").resolve())
+    _validate_cwd = None
     if not _validate_cwd(str(root), projects_base):
         logger.error(f"     SECURITY: project path '{root}' is not under '{projects_base}', refusing to execute")
         return {
