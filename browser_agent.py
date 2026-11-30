@@ -1,5 +1,7 @@
 import re
+import sys
 import time
+import socket
 import logging
 import subprocess
 import urllib.request
@@ -8,6 +10,20 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 logger = logging.getLogger("forgeai")
+
+
+def _get_free_port(preferred: int = 8080) -> int:
+    """Find a free port on localhost, trying preferred first."""
+    for p in [preferred, 5000, 3000, 8081, 8082, 9000]:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(('127.0.0.1', p))
+                return p
+        except OSError:
+            continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
 
 
 def _detect_port(run_command: str) -> int:
@@ -19,10 +35,27 @@ def _detect_port(run_command: str) -> int:
         return 5000
     if 'node' in cmd or 'npm' in cmd:
         return 3000
-        
     if 'uvicorn' in cmd or 'fastapi' in cmd:
         return 8000
     return 8000
+
+
+def _is_web_server_command(run_command: str, root: Path) -> bool:
+    """Determine whether the command runs a persistent web server or a CLI/batch script."""
+    cmd = run_command.lower()
+    web_keywords = ['uvicorn', 'fastapi', 'flask', 'gunicorn', 'http.server', 'streamlit', 'node', 'npm', 'yarn', 'serve']
+    if any(k in cmd for k in web_keywords):
+        return True
+    # Check entry file content for web frameworks
+    py_files = list(root.glob("*.py")) + list(root.glob("*/*.py"))
+    for pf in py_files[:5]:
+        try:
+            text = pf.read_text(encoding="utf-8", errors="ignore").lower()
+            if any(k in text for k in ['fastapi', 'flask', 'aiohttp', 'tornado', 'bottle', 'uvicorn', 'wsgiref', 'http.server']):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _find_chromium_executable() -> Optional[str]:
@@ -36,9 +69,9 @@ def _find_chromium_executable() -> Optional[str]:
     import glob
 
     candidates = [
-        os.path.expandvars(r"%LOCALAPPDATA%\ms-playwright"),   
-        os.path.expanduser("~/.cache/ms-playwright"),           
-        os.path.expanduser("~/Library/Caches/ms-playwright"),   
+        os.path.expandvars(r"%LOCALAPPDATA%\ms-playwright"),
+        os.path.expanduser("~/.cache/ms-playwright"),
+        os.path.expanduser("~/Library/Caches/ms-playwright"),
     ]
 
     for base in candidates:
@@ -58,15 +91,17 @@ def _find_chromium_executable() -> Optional[str]:
     return None
 
 
-def _wait_for_server(host: str, port: int, timeout: int = 30) -> bool:
+def _wait_for_server(host: str, port: int, app_process: subprocess.Popen, timeout: int = 15) -> bool:
     url = f'http://{host}:{port}/'
     deadline = time.time() + timeout
     while time.time() < deadline:
+        # If subprocess already exited, stop waiting immediately
+        if app_process.poll() is not None:
+            return False
         try:
-            urllib.request.urlopen(url, timeout=2)
+            urllib.request.urlopen(url, timeout=1.5)
             return True
-        except urllib.error.HTTPError as e:
-          
+        except urllib.error.HTTPError:
             return True
         except (urllib.error.URLError, OSError):
             time.sleep(0.5)
@@ -80,14 +115,75 @@ def browser_agent(
 ) -> Dict[str, Any]:
     logger.info('[6/6] Browser Agent testing the generated app...')
     root = Path(project_root)
-    port = _detect_port(run_command)
+
+    # Sanitize run_command to use sys.executable for python commands
+    cmd_parts = run_command.strip()
+    if cmd_parts.startswith("python "):
+        adjusted_run_command = f'"{sys.executable}" {cmd_parts[7:]}'
+    elif cmd_parts.startswith("python3 "):
+        adjusted_run_command = f'"{sys.executable}" {cmd_parts[8:]}'
+    else:
+        adjusted_run_command = cmd_parts
+
+    is_web = _is_web_server_command(adjusted_run_command, root)
+
+    # If it's a CLI / script application, execute it directly with a short timeout
+    if not is_web:
+        logger.info(f"     CLI/Batch application detected. Executing: {adjusted_run_command}")
+        try:
+            proc = subprocess.run(
+                adjusted_run_command,
+                cwd=str(root),
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            success = (proc.returncode == 0)
+            errors = [proc.stderr.strip()] if proc.returncode != 0 and proc.stderr else []
+            return {
+                'success': success,
+                'url': 'cli://execution',
+                'page_title': 'CLI / Script Output',
+                'status_code': proc.returncode,
+                'errors': errors,
+                'screenshot_path': None,
+                'output': proc.stdout[:1000] if proc.stdout else '',
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                'success': False,
+                'url': 'cli://execution',
+                'page_title': '',
+                'status_code': -1,
+                'errors': ['CLI execution timed out after 15s.'],
+                'screenshot_path': None,
+            }
+        except Exception as exc:
+            return {
+                'success': False,
+                'url': 'cli://execution',
+                'page_title': '',
+                'status_code': -1,
+                'errors': [str(exc)],
+                'screenshot_path': None,
+            }
+
+    # Web application flow
+    port = _detect_port(adjusted_run_command)
+    # Ensure port does not conflict with ForgeAI (port 8000)
+    if port == 8000:
+        port = _get_free_port(preferred=8080)
+        if "--port" not in adjusted_run_command:
+            adjusted_run_command += f" --port {port}"
+
     url = f'http://{host}:{port}/'
     logger.info(f'     App URL      : {url}')
-    logger.info(f'     Run command  : {run_command}')
+    logger.info(f'     Run command  : {adjusted_run_command}')
 
     try:
         app_process = subprocess.Popen(
-            run_command,
+            adjusted_run_command,
             cwd=str(root),
             shell=True,
             stdout=subprocess.PIPE,
@@ -105,16 +201,25 @@ def browser_agent(
         }
 
     logger.info('     Waiting for server to be ready...')
-    ready = _wait_for_server(host, port, timeout=30)
+    ready = _wait_for_server(host, port, app_process=app_process, timeout=15)
     if not ready:
+        poll_code = app_process.poll()
+        stderr_output = ""
+        try:
+            _, stderr_bytes = app_process.communicate(timeout=2)
+            stderr_output = stderr_bytes.decode("utf-8", errors="ignore")
+        except Exception:
+            pass
         app_process.kill()
-        logger.warning('     Server wait TIMEOUT')
+
+        error_msg = f"Server exited prematurely with code {poll_code}: {stderr_output[:300]}" if poll_code is not None else "Server did not start within 15 seconds."
+        logger.warning(f'     Server wait failed: {error_msg}')
         return {
             'success': False,
             'url': url,
             'page_title': '',
-            'status_code': None,
-            'errors': ['Server did not start within 30 seconds.'],
+            'status_code': poll_code,
+            'errors': [error_msg],
             'screenshot_path': None,
         }
     logger.info('     Server READY')
