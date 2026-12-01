@@ -37,6 +37,7 @@ anthropic = ["langchain-anthropic>=0.1.0"]
 google = ["langchain-google-genai>=1.0.0"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 markers = [

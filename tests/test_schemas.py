@@ -1,6 +1,6 @@
 """Test Pydantic schema validation."""
 import pytest
-from pipeline import PlannerOutput, ProjectManifest, FileSpec, GeneratedFile
+from backend.pipeline import PlannerOutput, ProjectManifest, FileSpec, GeneratedFile
 
 
 class TestPlannerOutput:

@@ -1,9 +1,9 @@
 """Test security utilities, path traversal protection, and command whitelisting."""
 import pytest
 from pathlib import Path
-from workflow import is_safe_path
-from browser_agent import _detect_port
-from pipeline import _is_command_allowed, _validate_cwd
+from backend.workflow import is_safe_path
+from backend.browser_agent import _detect_port
+from backend.pipeline import _is_command_allowed, _validate_cwd
 
 
 class TestSecurityGuards:

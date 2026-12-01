@@ -41,17 +41,20 @@ jobs:
 
       - name: Run linting
         run: |
-          ruff check . --select E,W,F,I --ignore E501
+          ruff check backend tests --select E,W,F,I --ignore E501
 
       - name: Run unit tests with coverage
         env:
           REDIS_URL: redis://localhost:6379/0
           FORGEAI_API_KEY: test-key-for-ci
         run: |
-          pytest tests/ -v --tb=short --cov=. --cov-report=term-missing -m "not integration"
+          pytest tests/ -v --tb=short --cov=backend --cov-report=term-missing -m "not integration"
 
   frontend-checks:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
     steps:
       - name: Checkout
         uses: actions/checkout@v4
