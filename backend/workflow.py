@@ -7,7 +7,7 @@ reverse-proxy app preview capabilities.
 """
 
 from langgraph.graph import StateGraph, END, START
-from pipeline import (
+from backend.pipeline import (
     planner_agent,
     architect_agent,
     coding_agent,
@@ -19,7 +19,7 @@ from pipeline import (
     ProjectManifest,
     GeneratedFile,
 )
-from browser_agent import browser_agent
+from backend.browser_agent import browser_agent
 from typing import List, Dict, Any, Optional
 from typing_extensions import TypedDict
 from pathlib import Path
@@ -46,12 +46,12 @@ from dotenv import load_dotenv
 # Production Modules
 # ══════════════════════════════════════════════════════════════════════════════
 
-from config import settings
-from auth import AuthMiddleware, session_ownership, User
-from state import create_backend, SessionManager
-from sandbox import is_ssrf_safe, SandboxConfig
-from observability import setup_logging, metrics
-from llm_provider import setup_providers
+from backend.config import settings
+from backend.auth import AuthMiddleware, session_ownership, User
+from backend.state import create_backend, SessionManager
+from backend.sandbox import is_ssrf_safe, SandboxConfig
+from backend.observability import setup_logging, metrics
+from backend.llm_provider import setup_providers
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Logging & Environment Setup
@@ -305,17 +305,17 @@ app.add_middleware(
 )
 
 # Serve Next.js static assets if present
-# Check .next/static first (contains complete full-bundle build artifacts) then fallback to out/_next
-_STATIC_DIR = Path(__file__).parent / ".next" / "static"
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+_STATIC_DIR = _FRONTEND_DIR / ".next" / "static"
 if not _STATIC_DIR.exists():
-    _STATIC_DIR = Path(__file__).parent / "out" / "_next" / "static"
+    _STATIC_DIR = _FRONTEND_DIR / "out" / "_next" / "static"
 
 if _STATIC_DIR.exists():
     app.mount("/_next/static", StaticFiles(directory=str(_STATIC_DIR)), name="next_static_assets")
 
-_NEXT_ROOT = Path(__file__).parent / ".next"
+_NEXT_ROOT = _FRONTEND_DIR / ".next"
 if not _NEXT_ROOT.exists():
-    _NEXT_ROOT = Path(__file__).parent / "out" / "_next"
+    _NEXT_ROOT = _FRONTEND_DIR / "out" / "_next"
 if _NEXT_ROOT.exists():
     app.mount("/_next", StaticFiles(directory=str(_NEXT_ROOT)), name="next_root_assets")
 
@@ -349,16 +349,16 @@ NODE_START_MESSAGES = {
 
 def _serve_next_page(page: str) -> HTMLResponse:
     candidates = [
-        Path(__file__).parent / "out" / page,
-        Path(__file__).parent / "out" / page.replace(".html", "") / "index.html",
-        Path(__file__).parent / ".next" / "server" / "app" / page,
-        Path(__file__).parent / ".next" / "server" / "app" / page.replace(".html", "") / "index.html",
+        _FRONTEND_DIR / "out" / page,
+        _FRONTEND_DIR / "out" / page.replace(".html", "") / "index.html",
+        _FRONTEND_DIR / ".next" / "server" / "app" / page,
+        _FRONTEND_DIR / ".next" / "server" / "app" / page.replace(".html", "") / "index.html",
     ]
     for html_path in candidates:
         if html_path.exists() and html_path.is_file():
             return HTMLResponse(html_path.read_text(encoding="utf-8"))
 
-    return HTMLResponse("<h1>Page not found — run <code>npm run build</code></h1>", status_code=404)
+    return HTMLResponse("<h1>Page not found — run <code>cd frontend && npm run build</code></h1>", status_code=404)
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_home():

@@ -14,7 +14,7 @@ Run:
   python pipeline.py --query "..." --output ./my_project
 """
 
-from browser_agent import browser_agent
+from backend.browser_agent import browser_agent
 import os
 import sys
 import json
@@ -592,22 +592,24 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
 
     # --- Validate cwd is under a known safe base ---
     projects_base = str(Path("generated_projects").resolve())
-    _validate_cwd = None
     if not _validate_cwd(str(root), projects_base):
         logger.error(f"     SECURITY: project path '{root}' is not under '{projects_base}', refusing to execute")
         return {
             "success": False,
             "executed_commands": [],
             "stdout": "",
-            "stderr": f"Security error: project path is outside allowed base directory",
+            "stderr": "Security error: project path is outside allowed base directory",
             "exit_code": -1,
         }
 
     # --- Install dependencies ---
     if (root / "requirements.txt").exists():
-        commands.append(install_command)
+        if _is_command_allowed(install_command):
+            commands.append(install_command)
+        else:
+            logger.warning(f"     SECURITY: install command '{install_command}' not in whitelist, skipping")
     else:
-        print("     WARNING: requirements.txt not found, skipping install")
+        logger.warning("     WARNING: requirements.txt not found, skipping install")
 
     # --- Compile-check every Python file ---
     py_files = list(root.rglob("*.py"))
@@ -618,27 +620,17 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
     for command in commands:
         logger.info(f"     $ {command}")
         try:
-            result = subprocess.run(
-                command,
-                cwd=str(root),
-                shell=True,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            stdout_logs.append(f"\n===== {command} =====\n{result.stdout}")
-            stderr_logs.append(f"\n===== {command} =====\n{result.stderr}")
-            if result.returncode != 0:
-                final_exit_code = result.returncode
-                print(f"     FAILED (exit {result.returncode})")
-                if result.stderr:
-                    print(f"     {result.stderr[:300]}")
+            from backend.sandbox import run_in_sandbox, SandboxConfig
+            res = run_in_sandbox(str(root), command, SandboxConfig(timeout=120))
+            stdout_logs.append(f"\n===== {command} =====\n{res['stdout']}")
+            stderr_logs.append(f"\n===== {command} =====\n{res['stderr']}")
+            if not res["success"]:
+                final_exit_code = res["exit_code"] if res["exit_code"] != 0 else -1
+                logger.error(f"     FAILED (exit {final_exit_code}) [runner: {res.get('executed_in')}]")
+                if res["stderr"]:
+                    logger.error(f"     {res['stderr'][:300]}")
             else:
-                print("     OK")
-        except subprocess.TimeoutExpired:
-            stderr_logs.append(f"\n===== {command} =====\nTIMEOUT")
-            final_exit_code = -1
-            print("     TIMEOUT")
+                logger.info(f"     OK [runner: {res.get('executed_in')}]")
         except Exception as exc:
             stderr_logs.append(f"\n===== {command} =====\n{exc}")
             final_exit_code = -1

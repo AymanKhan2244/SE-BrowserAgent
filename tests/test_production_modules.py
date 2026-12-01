@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 # ── 1. Sandbox & SSRF Tests ───────────────────────────────────────────────────
-from sandbox import is_ssrf_safe, SandboxConfig, run_in_sandbox, check_docker
+from backend.sandbox import is_ssrf_safe, SandboxConfig, run_in_sandbox, check_docker
 
 class TestSandboxAndSSRF:
     def test_ssrf_blocks_metadata_services(self):
@@ -43,7 +43,7 @@ class TestSandboxAndSSRF:
 
 
 # ── 2. Auth & Tenancy Tests ───────────────────────────────────────────────────
-from auth import AuthMiddleware, User, create_token, decode_token, session_ownership, HAS_PYJWT
+from backend.auth import AuthMiddleware, User, create_token, decode_token, session_ownership, HAS_PYJWT
 from fastapi import Request, HTTPException
 
 class TestAuthAndTenancy:
@@ -88,7 +88,7 @@ class TestAuthAndTenancy:
 
 
 # ── 3. State Management Tests ─────────────────────────────────────────────────
-from state import InMemoryBackend, SessionManager
+from backend.state import InMemoryBackend, SessionManager
 
 class TestStateManagement:
     def test_in_memory_backend_lifecycle(self):
@@ -121,7 +121,7 @@ class TestStateManagement:
 
 
 # ── 4. Observability & Metrics Tests ──────────────────────────────────────────
-from observability import metrics, trace_agent
+from backend.observability import metrics, trace_agent
 
 class TestObservability:
     def test_metrics_collection(self):
@@ -143,7 +143,7 @@ class TestObservability:
 
 
 # ── 5. LLM Multi-Provider Tests ───────────────────────────────────────────────
-from llm_provider import ProviderConfig, LLMProviderManager, CircuitBreaker
+from backend.llm_provider import ProviderConfig, LLMProviderManager, CircuitBreaker
 
 class TestLLMProviders:
     def test_circuit_breaker(self):

@@ -1,12 +1,9 @@
 # ── Stage 1: Frontend Build ──
 FROM node:20-slim AS frontend-build
-WORKDIR /app
-COPY package.json package-lock.json ./
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
-COPY app/ app/
-COPY components/ components/
-COPY tailwind.config.js postcss.config.js next.config.js tsconfig.json ./
-COPY app/globals.css app/globals.css
+COPY frontend/ ./
 ENV NODE_ENV=production
 RUN npm run build
 
@@ -24,14 +21,12 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && playwright install chromium --with-deps
 
-# Copy application code
-COPY workflow.py pipeline.py browser_agent.py ./
-COPY config.py auth.py sandbox.py state.py observability.py llm_provider.py ./
-COPY src/ src/
+# Copy backend application code
+COPY backend/ ./backend/
 COPY nginx.conf ./
 
 # Copy frontend build
-COPY --from=frontend-build /app/out ./out
+COPY --from=frontend-build /app/frontend/out ./frontend/out
 
 # Create output directory
 RUN mkdir -p generated_projects
@@ -45,10 +40,11 @@ USER forgeai
 ENV HOST=0.0.0.0
 ENV PORT=8000
 ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"
 
-CMD ["python", "workflow.py"]
+CMD ["python", "-m", "backend.workflow"]

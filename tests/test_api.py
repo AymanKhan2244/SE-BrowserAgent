@@ -1,7 +1,7 @@
 """Test FastAPI endpoint responses."""
 import pytest
 from fastapi.testclient import TestClient
-from workflow import app
+from backend.workflow import app
 
 
 @pytest.fixture
