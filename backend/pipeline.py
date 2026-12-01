@@ -14,6 +14,13 @@ Run:
   python pipeline.py --query "..." --output ./my_project
 """
 
+import sys as _sys
+from pathlib import Path as _Path
+
+_ROOT_DIR = str(_Path(__file__).resolve().parent.parent)
+if _ROOT_DIR not in _sys.path:
+    _sys.path.insert(0, _ROOT_DIR)
+
 from backend.browser_agent import browser_agent
 import os
 import sys
