@@ -1,8 +1,8 @@
 # ── Stage 1: Frontend Build ──
 FROM node:20-slim AS frontend-build
 WORKDIR /app/frontend
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+COPY frontend/package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 COPY frontend/ ./
 ENV NODE_ENV=production
 RUN npm run build
