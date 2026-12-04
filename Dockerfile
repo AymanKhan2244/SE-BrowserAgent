@@ -13,10 +13,11 @@ WORKDIR /app
 
 # Install system dependencies for Playwright
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget gnupg2 curl \
+    wget gnupg2 curl libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
+# Install Python dependencies & Chromium browser into shared path
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && playwright install chromium --with-deps
@@ -33,7 +34,7 @@ RUN mkdir -p generated_projects
 
 # Non-root user for security
 RUN groupadd -r forgeai && useradd -r -g forgeai -d /app forgeai \
-    && chown -R forgeai:forgeai /app
+    && chown -R forgeai:forgeai /app /ms-playwright
 USER forgeai
 
 # Environment
