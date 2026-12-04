@@ -17,7 +17,7 @@ export default function RootLayout({
       <body className="bg-[#07090D] text-[#F3F5F9] antialiased font-sans overflow-x-hidden min-h-screen">
         <Sidebar />
         <Header />
-        <main className="ml-16 min-h-screen bg-[#07090D] canvas-grid relative">
+        <main className="md:ml-16 pb-16 md:pb-0 min-h-screen bg-[#07090D] canvas-grid relative">
           {children}
         </main>
       </body>

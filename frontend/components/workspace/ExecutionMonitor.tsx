@@ -33,6 +33,7 @@ interface ExecutionMonitorProps {
   elapsedMs: number;
   onSelectAgent: (id: AgentId) => void;
   onOpenLogs: () => void;
+  inline?: boolean;
 }
 
 export default function ExecutionMonitor({
@@ -47,6 +48,7 @@ export default function ExecutionMonitor({
   elapsedMs,
   onSelectAgent,
   onOpenLogs,
+  inline = false,
 }: ExecutionMonitorProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -92,7 +94,13 @@ export default function ExecutionMonitor({
       : "bg-white/5 text-zinc-400 border-white/10";
 
   return (
-    <div className="fixed bottom-7 left-20 z-30 w-[340px] max-w-[calc(100vw-110px)] interactive-card">
+    <div
+      className={
+        inline
+          ? "w-full interactive-card"
+          : "hidden md:block fixed bottom-7 left-20 z-30 w-[340px] max-w-[calc(100vw-110px)] interactive-card"
+      }
+    >
       <div className="rounded-2xl glass-command-panel text-white overflow-hidden">
         {/* Compact Header Bar */}
         <button

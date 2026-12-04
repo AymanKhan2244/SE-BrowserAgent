@@ -30,6 +30,7 @@ interface AgentNodeCardProps {
   isSelected: boolean;
   onSelect: (id: AgentId) => void;
   filesCount?: number;
+  inline?: boolean;
 }
 
 const ACCENT_STYLES: Record<
@@ -189,6 +190,7 @@ export default function AgentNodeCard({
   isSelected,
   onSelect,
   filesCount,
+  inline = false,
 }: AgentNodeCardProps) {
   const accent = ACCENT_STYLES[meta.accent];
   const badge = getStatusBadge(state.status, accent);
@@ -241,12 +243,16 @@ export default function AgentNodeCard({
           onSelect(meta.id);
         }
       }}
-      style={{
-        left: `${meta.position.left}px`,
-        top: `${meta.position.top}px`,
-        width: `${meta.position.width}px`,
-      }}
-      className={`group absolute rounded-[24px] ${cardSurface} p-5 text-white z-10 interactive-card cursor-pointer transition-all duration-200 hover:-translate-y-0.5 ${
+      style={
+        inline
+          ? undefined
+          : {
+              left: `${meta.position.left}px`,
+              top: `${meta.position.top}px`,
+              width: `${meta.position.width}px`,
+            }
+      }
+      className={`group ${inline ? "relative w-full" : "absolute"} rounded-[24px] ${cardSurface} p-4 sm:p-5 text-white z-10 interactive-card cursor-pointer transition-all duration-200 hover:-translate-y-0.5 ${
         accent.hoverBorder
       } ${isSelected ? accent.selectedRing : ""} ${
         state.status === "IDLE" ? "opacity-85 hover:opacity-100" : "opacity-100"

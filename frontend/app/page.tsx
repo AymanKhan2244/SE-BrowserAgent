@@ -23,22 +23,22 @@ export default function HomePage() {
   // If in canvas mode (default), show the exact target reference interface!
   if (viewMode === "canvas") {
     return (
-      <div className="relative w-full h-screen">
-        {/* Subtle toggle floating at top center left */}
-        <div className="fixed top-4 left-72 z-30 pointer-events-auto flex items-center glass-pill p-1 rounded-full text-xs">
+      <div className="relative w-full min-h-screen md:h-screen">
+        {/* Subtle toggle floating at top center-left on desktop, centered below header on mobile */}
+        <div className="fixed top-14 md:top-4 left-1/2 -translate-x-1/2 md:translate-x-0 md:left-72 z-30 pointer-events-auto flex items-center glass-pill p-1 rounded-full text-[11px] md:text-xs whitespace-nowrap">
           <button
             onClick={() => setViewMode("canvas")}
-            className="px-3 py-1 rounded-full bg-blue-600/35 text-blue-300 border border-blue-400/40 font-medium flex items-center gap-1.5 shadow-sm"
+            className="px-2.5 md:px-3 py-1 rounded-full bg-blue-600/35 text-blue-300 border border-blue-400/40 font-medium flex items-center gap-1.5 shadow-sm"
           >
             <Box className="w-3.5 h-3.5" />
-            <span>Canvas View</span>
+            <span>Canvas</span>
           </button>
           <button
             onClick={() => setViewMode("dashboard")}
-            className="px-3 py-1 rounded-full text-zinc-400 hover:text-white transition-colors flex items-center gap-1.5"
+            className="px-2.5 md:px-3 py-1 rounded-full text-zinc-400 hover:text-white transition-colors flex items-center gap-1.5"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            <span>Dashboard Overview</span>
+            <span>Dashboard</span>
           </button>
         </div>
 
@@ -49,9 +49,9 @@ export default function HomePage() {
 
   // Dashboard Overview Mode (Redesigned with target dark glass aesthetic)
   return (
-    <div className="min-h-screen p-8 max-w-7xl mx-auto w-full pt-20">
+    <div className="min-h-screen p-4 sm:p-8 max-w-7xl mx-auto w-full pt-20 pb-20 md:pb-8">
       {/* Top Bar Switcher */}
-      <div className="flex items-center justify-between mb-8 pb-4 border-b border-white/[0.08]">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8 pb-4 border-b border-white/[0.08]">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white mb-1">
             SE Browser Agent Dashboard

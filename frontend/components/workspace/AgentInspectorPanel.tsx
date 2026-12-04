@@ -101,7 +101,7 @@ export default function AgentInspectorPanel({
   return (
     <aside
       aria-label={`${meta.name} Inspector`}
-      className="fixed top-20 right-6 bottom-20 w-[440px] max-w-[92vw] z-40 glass-command-panel rounded-[24px] flex flex-col overflow-hidden animate-slideInRight interactive-card"
+      className="fixed inset-x-2 top-14 bottom-16 md:inset-x-auto md:top-20 md:right-6 md:bottom-20 md:w-[440px] z-50 glass-command-panel rounded-[24px] flex flex-col overflow-hidden animate-slideInRight interactive-card"
     >
       {/* Header */}
       <div className="px-5 py-4 border-b border-white/[0.08] flex items-start justify-between gap-3">

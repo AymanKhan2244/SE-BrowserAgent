@@ -82,7 +82,7 @@ export default function Sidebar() {
 
   return (
     <>
-      <aside className="fixed top-0 left-0 h-screen w-16 z-40 glass-rail flex flex-col justify-between items-center py-4 select-none">
+      <aside className="hidden md:flex fixed top-0 left-0 h-screen w-16 z-40 glass-rail flex-col justify-between items-center py-4 select-none">
         {/* Top Logo / Brand Starburst Icon */}
         <div className="flex flex-col items-center gap-6">
           <Link
@@ -234,6 +234,72 @@ export default function Sidebar() {
         </div>
       </aside>
 
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 h-14 z-40 glass-rail border-t border-white/10 flex items-center justify-around px-2 select-none"
+      >
+        <Link
+          href="/"
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] transition-colors ${
+            pathname === "/" ? "text-blue-400" : "text-zinc-400 hover:text-white"
+          }`}
+        >
+          <Home className="w-4 h-4" />
+          <span>Home</span>
+        </Link>
+
+        <Link
+          href="/workspace"
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] transition-colors ${
+            pathname === "/workspace" ? "text-blue-400" : "text-zinc-400 hover:text-white"
+          }`}
+        >
+          <Box className="w-4 h-4" />
+          <span>Canvas</span>
+        </Link>
+
+        <Link
+          href="/agent-workspace"
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] transition-colors ${
+            pathname === "/agent-workspace" ? "text-blue-400" : "text-zinc-400 hover:text-white"
+          }`}
+        >
+          <Activity className="w-4 h-4" />
+          <span>Pipeline</span>
+        </Link>
+
+        <Link
+          href="/code"
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] transition-colors ${
+            pathname === "/code" ? "text-blue-400" : "text-zinc-400 hover:text-white"
+          }`}
+        >
+          <FileCode className="w-4 h-4" />
+          <span>Code</span>
+        </Link>
+
+        <Link
+          href="/tasks"
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] transition-colors ${
+            pathname === "/tasks" ? "text-blue-400" : "text-zinc-400 hover:text-white"
+          }`}
+        >
+          <Grid className="w-4 h-4" />
+          <span>Tasks</span>
+        </Link>
+
+        <button
+          onClick={() => setShowProjectsDrawer(!showProjectsDrawer)}
+          className={`flex flex-col items-center justify-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] transition-colors ${
+            showProjectsDrawer ? "text-blue-400" : "text-zinc-400 hover:text-white"
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+          <span>Projects</span>
+        </button>
+      </nav>
+
       {/* Slide-out Drawer for Pinned Projects & Settings */}
       {showProjectsDrawer && (
         <div className="fixed inset-0 z-50 flex">
@@ -244,7 +310,7 @@ export default function Sidebar() {
           />
 
           {/* Drawer content */}
-          <div className="relative ml-16 w-80 h-full bg-[#0D111A]/95 backdrop-blur-2xl border-r border-white/[0.08] shadow-2xl p-5 flex flex-col justify-between z-10 animate-fadeSlideIn">
+          <div className="relative md:ml-16 w-80 max-w-[85vw] h-full bg-[#0D111A]/95 backdrop-blur-2xl border-r border-white/[0.08] shadow-2xl p-5 flex flex-col justify-between z-10 animate-fadeSlideIn">
             <div>
               <div className="flex items-center justify-between pb-4 border-b border-white/[0.08]">
                 <div className="flex items-center gap-2">

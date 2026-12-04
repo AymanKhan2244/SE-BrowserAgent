@@ -172,7 +172,7 @@ export default function AgentWorkspacePage() {
   }, []);
 
   return (
-    <div className="min-h-screen p-8 max-w-7xl mx-auto w-full pt-20">
+    <div className="min-h-screen p-4 sm:p-8 max-w-7xl mx-auto w-full pt-20 pb-20 md:pb-8">
       {/* Header */}
       <div className="flex items-center justify-between pb-6 border-b border-white/[0.08] mb-8">
         <div>
