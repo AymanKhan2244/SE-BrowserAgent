@@ -1,7 +1,7 @@
 """
 ForgeAI — Persistent Database Layer
 =====================================
-SQLAlchemy 2.0 persistence for users (OAuth 2.0 / OIDC),
+SQLAlchemy 2.0 persistence for users (local + OAuth 2.0 / OIDC),
 projects/tasks, and generated project files.
 Defaults to local SQLite and supports PostgreSQL via DATABASE_URL.
 """
@@ -21,6 +21,8 @@ from sqlalchemy import (
     JSON,
     ForeignKey,
     desc,
+    text,
+    inspect,
 )
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -45,8 +47,9 @@ class UserModel(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, default="")
     name: Mapped[str] = mapped_column(String(255), default="")
     picture: Mapped[str] = mapped_column(String(512), default="")
-    provider: Mapped[str] = mapped_column(String(64), default="oidc")
+    provider: Mapped[str] = mapped_column(String(64), default="local")
     provider_sub: Mapped[str] = mapped_column(String(255), index=True, default="")
+    password_hash: Mapped[str] = mapped_column(String(512), default="")
     roles: Mapped[List[str]] = mapped_column(JSON, default=lambda: ["user"])
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
     last_login: Mapped[float] = mapped_column(Float, default=time.time)
@@ -117,8 +120,17 @@ class DatabaseManager:
         )
 
     def init_db(self) -> None:
-        """Create all tables if they do not exist."""
+        """Create all tables if they do not exist and apply lightweight column migrations."""
         Base.metadata.create_all(bind=self.engine)
+        try:
+            insp = inspect(self.engine)
+            if insp.has_table("users"):
+                cols = {c["name"] for c in insp.get_columns("users")}
+                if "password_hash" not in cols:
+                    with self.engine.begin() as conn:
+                        conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(512) DEFAULT ''"))
+        except Exception as exc:
+            logger.warning(f"Schema check note: {exc}")
         logger.info(f"Database initialized ({self.url.split('://')[0]})")
 
     def get_session(self) -> Session:
@@ -148,29 +160,34 @@ class DatabaseManager:
         email: str,
         name: str = "",
         picture: str = "",
-        provider: str = "oidc",
+        provider: str = "local",
         provider_sub: str = "",
+        password_hash: str = "",
         roles: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         now = time.time()
+        norm_email = email.lower().strip()
         with self.SessionLocal() as db:
             user = db.get(UserModel, user_id)
-            if not user and email:
-                user = db.query(UserModel).filter(UserModel.email == email).first()
+            if not user and norm_email:
+                user = db.query(UserModel).filter(UserModel.email == norm_email).first()
             if user:
                 user.name = name or user.name
                 user.picture = picture or user.picture
                 user.provider = provider or user.provider
                 user.provider_sub = provider_sub or user.provider_sub
+                if password_hash:
+                    user.password_hash = password_hash
                 user.last_login = now
             else:
                 user = UserModel(
                     id=user_id,
-                    email=email,
+                    email=norm_email,
                     name=name,
                     picture=picture,
                     provider=provider,
                     provider_sub=provider_sub,
+                    password_hash=password_hash,
                     roles=roles or ["user"],
                     created_at=now,
                     last_login=now,
@@ -184,6 +201,22 @@ class DatabaseManager:
                 "name": user.name,
                 "picture": user.picture,
                 "provider": user.provider,
+                "roles": user.roles,
+            }
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        norm_email = email.lower().strip()
+        with self.SessionLocal() as db:
+            user = db.query(UserModel).filter(UserModel.email == norm_email).first()
+            if not user:
+                return None
+            return {
+                "id": user.id,
+                "email": user.email,
+                "name": user.name,
+                "picture": user.picture,
+                "provider": user.provider,
+                "password_hash": user.password_hash,
                 "roles": user.roles,
             }
 

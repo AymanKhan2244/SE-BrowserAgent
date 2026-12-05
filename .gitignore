@@ -101,3 +101,7 @@ pnpm-lock.yaml
 # ------------------------------------------------------------
 # End of .gitignore
 # ------------------------------------------------------------
+
+# Runtime SQLite DB & local JWT secret
+forgeai.db
+.forgeai_jwt_secret

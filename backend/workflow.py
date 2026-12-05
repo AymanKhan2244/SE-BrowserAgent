@@ -6,13 +6,6 @@ Server-Sent Events (SSE) streaming, sandboxed execution guards, and
 reverse-proxy app preview capabilities.
 """
 
-import sys as _sys
-from pathlib import Path as _Path
-
-_ROOT_DIR = str(_Path(__file__).resolve().parent.parent)
-if _ROOT_DIR not in _sys.path:
-    _sys.path.insert(0, _ROOT_DIR)
-
 from langgraph.graph import StateGraph, END, START
 from backend.pipeline import (
     planner_agent,
@@ -43,6 +36,7 @@ import shutil
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
 
+from pydantic import BaseModel
 from fastapi import FastAPI, Query, Request, HTTPException, Depends
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,12 +47,15 @@ from dotenv import load_dotenv
 # ══════════════════════════════════════════════════════════════════════════════
 # Production Modules
 # ══════════════════════════════════════════════════════════════════════════════
+
 from backend.config import settings
 from backend.auth import (
     AuthMiddleware,
     OIDCClient,
     User,
     create_token,
+    hash_password,
+    verify_password,
     session_ownership,
     SESSION_COOKIE_NAME,
 )
@@ -413,6 +410,10 @@ async def serve_agent_workspace():
 async def serve_code():
     return _serve_next_page("code.html")
 
+@app.get("/login", response_class=HTMLResponse)
+async def serve_login():
+    return _serve_next_page("login.html")
+
 # ── System Endpoints ──────────────────────────────────────────────────────────
 
 @app.get("/api/health")
@@ -432,7 +433,77 @@ async def health_check():
         "active_previews": len([r for r in registry.values() if r.is_alive]),
     }
 
-# ── OAuth 2.0 + OpenID Connect (OIDC) Endpoints ───────────────────────────────
+# ── Authentication (Local Email/Password + OAuth 2.0 / OIDC) ──────────────────
+
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    name: str = ""
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+def _issue_session_response(user_record: Dict[str, Any]) -> JSONResponse:
+    token = create_token(
+        user_id=user_record["id"],
+        email=user_record["email"],
+        name=user_record["name"],
+        picture=user_record.get("picture", ""),
+        roles=user_record.get("roles", ["user"]),
+        secret=auth.get_token_secret(),
+        algorithm=settings.jwt_algorithm,
+        expiry_minutes=settings.jwt_expiry_minutes,
+    )
+    res = JSONResponse({
+        "authenticated": True,
+        "token": token,
+        "user": {
+            "id": user_record["id"],
+            "email": user_record["email"],
+            "name": user_record["name"],
+            "picture": user_record.get("picture", ""),
+            "roles": user_record.get("roles", ["user"]),
+        },
+    })
+    res.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=settings.jwt_expiry_minutes * 60,
+    )
+    return res
+
+@app.post("/api/auth/register")
+async def auth_register(body: RegisterRequest):
+    """Create a new local user account and issue a session cookie."""
+    email = body.email.strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="Valid email address is required")
+    if len(body.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    if db.get_user_by_email(email):
+        raise HTTPException(status_code=409, detail="An account with this email already exists")
+
+    user_id = f"local:{uuid.uuid4().hex[:12]}"
+    user_record = db.upsert_user(
+        user_id=user_id,
+        email=email,
+        name=body.name.strip() or email.split("@")[0],
+        provider="local",
+        password_hash=hash_password(body.password),
+    )
+    return _issue_session_response(user_record)
+
+@app.post("/api/auth/token")
+async def auth_login_local(body: LoginRequest):
+    """Authenticate with email and password and issue a session cookie."""
+    email = body.email.strip().lower()
+    user_record = db.get_user_by_email(email)
+    if not user_record or not verify_password(body.password, user_record.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return _issue_session_response(user_record)
 
 @app.get("/api/auth/me")
 async def auth_me(request: Request):
@@ -476,14 +547,13 @@ async def auth_callback(request: Request, code: str = Query(...), state: str = Q
         provider="oidc",
         provider_sub=profile["sub"],
     )
-    secret = settings.jwt_secret or settings.oidc_client_secret
     token = create_token(
         user_id=user_record["id"],
         email=user_record["email"],
         name=user_record["name"],
         picture=user_record["picture"],
         roles=user_record["roles"],
-        secret=secret,
+        secret=auth.get_token_secret(),
         algorithm=settings.jwt_algorithm,
         expiry_minutes=settings.jwt_expiry_minutes,
     )
@@ -499,7 +569,7 @@ async def auth_callback(request: Request, code: str = Query(...), state: str = Q
 
 @app.post("/api/auth/logout")
 async def auth_logout():
-    """Clear OIDC session cookie."""
+    """Clear session cookie."""
     response = JSONResponse({"status": "logged_out"})
     response.delete_cookie(SESSION_COOKIE_NAME)
     return response
@@ -549,7 +619,6 @@ async def delete_project_endpoint(project_id: str, request: Request):
     user = await verify_api_key(request)
     auth.require_session_owner(project_id, user)
 
-    # 1. Stop any running preview instance
     instance = registry.get(project_id)
     if instance and instance.is_alive:
         try:
@@ -558,7 +627,6 @@ async def delete_project_endpoint(project_id: str, request: Request):
             pass
     registry.pop(project_id, None)
 
-    # 2. Remove from memory & Redis session store
     proj_record = db.get_project(project_id)
     sessions.pop(project_id, None)
     try:
@@ -566,7 +634,6 @@ async def delete_project_endpoint(project_id: str, request: Request):
     except Exception:
         pass
 
-    # 3. Delete project directory & zip from disk safely
     candidates = [OUTPUT_BASE / project_id]
     if proj_record and proj_record.get("slug"):
         candidates.append(OUTPUT_BASE / proj_record["slug"])
@@ -583,7 +650,6 @@ async def delete_project_endpoint(project_id: str, request: Request):
         if is_safe_path(OUTPUT_BASE, zip_file) and zip_file.exists() and zip_file.is_file():
             zip_file.unlink(missing_ok=True)
 
-    # 4. Delete from database
     deleted_db = db.delete_project(project_id)
 
     if not deleted_db and not deleted_disk:
@@ -879,7 +945,6 @@ async def get_files(session_id: str):
             ]
         }
 
-    # Check database before falling back to disk
     db_files = db.get_project_files(session_id)
     if db_files:
         return {"files": db_files}

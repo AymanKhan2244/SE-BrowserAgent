@@ -1,19 +1,22 @@
 """
-ForgeAI — Authentication & Authorization (OAuth 2.0 + OpenID Connect)
-====================================================================
+ForgeAI — Authentication & Authorization (Local + OAuth 2.0 / OIDC)
+===================================================================
 Supports:
-1. OAuth 2.0 Authorization Code Flow with PKCE & OpenID Connect (OIDC)
-2. JWT Bearer tokens & HttpOnly session cookies
-3. Static API key fallback via X-API-Key header
-4. Open development mode when no credentials are configured
+1. Local Email + Password authentication (PBKDF2-SHA256)
+2. OAuth 2.0 Authorization Code Flow with PKCE & OpenID Connect (OIDC)
+3. JWT Bearer tokens & HttpOnly session cookies
+4. Static API key fallback via X-API-Key header
+5. Open development mode when no API key / strict JWT enforcement is configured
 """
 
 import os
+import hmac
 import time
 import base64
 import hashlib
 import secrets
 import logging
+from pathlib import Path
 from urllib.parse import urlencode
 from typing import Optional, Dict, Any
 from dataclasses import dataclass, field
@@ -26,6 +29,34 @@ logger = logging.getLogger("forgeai.auth")
 SESSION_COOKIE_NAME = "forgeai_token"
 
 
+# ── Password Hashing (PBKDF2-HMAC-SHA256) ─────────────────────────────────────
+
+def hash_password(password: str) -> str:
+    """Hash a password with a random 16-byte salt using PBKDF2-HMAC-SHA256."""
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return f"pbkdf2_sha256$120000${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a password against a stored PBKDF2-HMAC-SHA256 hash."""
+    if not stored_hash or "$" not in stored_hash:
+        return False
+    try:
+        algo, iter_str, salt, hex_digest = stored_hash.split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt.encode("utf-8"),
+            int(iter_str),
+        )
+        return hmac.compare_digest(dk.hex(), hex_digest)
+    except Exception:
+        return False
+
+
 # ── JWT Token Handling ────────────────────────────────────────────────────────
 
 try:
@@ -35,6 +66,21 @@ except ImportError:
     pyjwt = None
     HAS_PYJWT = False
     logger.warning("PyJWT not installed — using API key auth only")
+
+
+def _load_or_create_local_secret() -> str:
+    """Ensure JWT session cookies always have a persistent secret even if JWT_SECRET is unset."""
+    secret_file = Path(".forgeai_jwt_secret")
+    try:
+        if secret_file.exists():
+            val = secret_file.read_text(encoding="utf-8").strip()
+            if len(val) >= 32:
+                return val
+        val = secrets.token_urlsafe(48)
+        secret_file.write_text(val, encoding="utf-8")
+        return val
+    except Exception:
+        return secrets.token_urlsafe(48)
 
 
 @dataclass
@@ -57,7 +103,7 @@ def create_token(
     roles: list = None,
     secret: str = "",
     algorithm: str = "HS256",
-    expiry_minutes: int = 60,
+    expiry_minutes: int = 1440,
     name: str = "",
     picture: str = "",
 ) -> str:
@@ -208,7 +254,6 @@ class OIDCClient:
             id_token = tokens.get("id_token")
             if id_token and HAS_PYJWT:
                 try:
-                    # Decode unverified payload from direct TLS token endpoint exchange
                     claims = pyjwt.decode(id_token, options={"verify_signature": False})
                 except Exception as exc:
                     logger.warning(f"Could not decode id_token claims: {exc}")
@@ -262,9 +307,9 @@ session_ownership = SessionOwnership()
 class AuthMiddleware:
     """
     Flexible authentication that supports:
-    1. JWT Bearer tokens or HttpOnly session cookie (OIDC / JWT)
-    2. Static API key via X-API-Key header (legacy/simple deployments)
-    3. Open mode (when neither API key nor JWT/OIDC is configured)
+    1. JWT Bearer tokens or HttpOnly session cookie (Local login + OIDC)
+    2. Static API key via X-API-Key header
+    3. Open mode (when neither API key nor strict JWT enforcement is configured)
     """
 
     def __init__(
@@ -275,20 +320,20 @@ class AuthMiddleware:
         oidc_configured: bool = False,
     ):
         self.api_key = api_key.strip()
-        self.jwt_secret = jwt_secret.strip() or (
-            os.getenv("JWT_SECRET", "").strip()
-        )
+        self.jwt_secret = jwt_secret.strip() or os.getenv("JWT_SECRET", "").strip()
         self.jwt_algorithm = jwt_algorithm
         self.oidc_configured = oidc_configured
+        self._session_secret = self.jwt_secret or _load_or_create_local_secret()
 
-    def get_effective_secret(self) -> str:
-        return self.jwt_secret
+    def get_token_secret(self) -> str:
+        """Return secret used for signing & verifying session JWTs."""
+        return self._session_secret
 
     def try_get_user(self, request: Request) -> Optional[User]:
         """Non-throwing attempt to extract an authenticated User from Bearer or Cookie."""
-        secret = self.get_effective_secret()
-        if not secret or not HAS_PYJWT:
+        if not HAS_PYJWT:
             return None
+        secret = self.get_token_secret()
 
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
@@ -297,7 +342,8 @@ class AuthMiddleware:
             if user:
                 return user
 
-        cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
+        cookies = getattr(request, "cookies", None) or {}
+        cookie_token = cookies.get(SESSION_COOKIE_NAME, "").strip()
         if cookie_token:
             user = decode_token(cookie_token, secret, self.jwt_algorithm)
             if user:
@@ -307,23 +353,14 @@ class AuthMiddleware:
 
     async def __call__(self, request: Request) -> Optional[User]:
         """Authenticate the request. Returns User or None for open mode."""
-        secret = self.get_effective_secret()
-
         # 1. Try JWT Bearer token or session cookie
-        if secret and HAS_PYJWT:
-            auth_header = request.headers.get("Authorization", "")
-            if auth_header.startswith("Bearer "):
-                token = auth_header[7:].strip()
-                user = decode_token(token, secret, self.jwt_algorithm)
-                if user:
-                    return user
-                raise HTTPException(status_code=401, detail="Invalid or expired token")
+        user = self.try_get_user(request)
+        if user:
+            return user
 
-            cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
-            if cookie_token:
-                user = decode_token(cookie_token, secret, self.jwt_algorithm)
-                if user:
-                    return user
+        # If strict JWT is configured and an invalid Bearer token was supplied
+        if self.jwt_secret and request.headers.get("Authorization", "").startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
 
         # 2. Try static API key
         if self.api_key:
@@ -331,14 +368,13 @@ class AuthMiddleware:
             if header_key == self.api_key:
                 return User(user_id="api-key-user", name="API Key User", roles=["user", "admin"])
 
-            if not request.headers.get("Authorization"):
-                raise HTTPException(
-                    status_code=401,
-                    detail="Authentication required. Provide X-API-Key header or Bearer token.",
-                )
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required. Provide X-API-Key header or Bearer token.",
+            )
 
-        # 3. Open mode (no strict auth required when neither API key nor JWT secret is enforced)
-        if not self.api_key and not secret:
+        # 3. Open mode (no strict API key or JWT enforcement configured)
+        if not self.api_key and not self.jwt_secret:
             return None
 
         raise HTTPException(status_code=401, detail="Invalid or missing credentials")
