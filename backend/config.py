@@ -21,11 +21,16 @@ class Settings(BaseSettings):
     log_level: str = Field(default="info", alias="LOG_LEVEL")
     debug: bool = Field(default=False, alias="DEBUG")
 
-    # ── Security ──
+    # ── Security & OAuth 2.0 / OIDC ──
     forgeai_api_key: str = Field(default="", alias="FORGEAI_API_KEY")
     jwt_secret: str = Field(default="", alias="JWT_SECRET")
     jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
-    jwt_expiry_minutes: int = Field(default=60, alias="JWT_EXPIRY_MINUTES")
+    jwt_expiry_minutes: int = Field(default=1440, alias="JWT_EXPIRY_MINUTES")
+    oidc_issuer: str = Field(default="", alias="OIDC_ISSUER")
+    oidc_client_id: str = Field(default="", alias="OIDC_CLIENT_ID")
+    oidc_client_secret: str = Field(default="", alias="OIDC_CLIENT_SECRET")
+    oidc_redirect_uri: str = Field(default="", alias="OIDC_REDIRECT_URI")
+    oidc_scopes: str = Field(default="openid email profile", alias="OIDC_SCOPES")
     allowed_origins: List[str] = Field(
         default=[
             "http://localhost:3000",
@@ -34,6 +39,9 @@ class Settings(BaseSettings):
             "http://127.0.0.1:8000",
         ],
     )
+
+    # ── Database ──
+    database_url: str = Field(default="sqlite:///./forgeai.db", alias="DATABASE_URL")
 
     # ── LLM Providers ──
     groq_api_key: str = Field(default="", alias="GROQ_API_KEY")

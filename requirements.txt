@@ -16,6 +16,8 @@ lxml>=5.0.0
 slowapi>=0.1.9
 # Auth
 PyJWT>=2.8.0
+# Database
+sqlalchemy>=2.0.0
 # State persistence
 redis>=5.0.0
 # Observability
