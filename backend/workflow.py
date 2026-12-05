@@ -39,11 +39,12 @@ import logging
 import threading
 import traceback
 import socket
+import shutil
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Query, Request, HTTPException, Depends
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import StreamingResponse
@@ -52,9 +53,16 @@ from dotenv import load_dotenv
 # ══════════════════════════════════════════════════════════════════════════════
 # Production Modules
 # ══════════════════════════════════════════════════════════════════════════════
-from backend import * 
 from backend.config import settings
-from backend.auth import AuthMiddleware, session_ownership, User
+from backend.auth import (
+    AuthMiddleware,
+    OIDCClient,
+    User,
+    create_token,
+    session_ownership,
+    SESSION_COOKIE_NAME,
+)
+from backend.database import DatabaseManager
 from backend.state import create_backend, SessionManager
 from backend.sandbox import is_ssrf_safe, SandboxConfig
 from backend.observability import setup_logging, metrics
@@ -93,12 +101,26 @@ except ImportError:
 
 ALLOWED_ORIGINS = settings.allowed_origins
 
+# Initialize OIDC client (OAuth 2.0 + OpenID Connect)
+oidc = OIDCClient(
+    issuer=settings.oidc_issuer,
+    client_id=settings.oidc_client_id,
+    client_secret=settings.oidc_client_secret,
+    redirect_uri=settings.oidc_redirect_uri,
+    scopes=settings.oidc_scopes,
+)
+
 # Initialize auth middleware
 auth = AuthMiddleware(
     api_key=settings.forgeai_api_key,
     jwt_secret=settings.jwt_secret,
     jwt_algorithm=settings.jwt_algorithm,
+    oidc_configured=oidc.is_configured,
 )
+
+# Initialize persistent database
+db = DatabaseManager(settings.database_url)
+db.init_db()
 
 # Initialize state backend
 state_backend = create_backend(settings.redis_url)
@@ -397,15 +419,90 @@ async def serve_code():
 async def health_check():
     """Service health, version, and dependency status."""
     state_health = session_manager.health_check()
+    db_health = db.health_check()
     return {
         "status": "ok",
         "service": "ForgeAI Multi-Agent Pipeline",
         "version": "3.0.0",
+        "database": db_health,
         "state_backend": state_health,
-        "auth_mode": "jwt" if settings.jwt_secret else ("api_key" if settings.forgeai_api_key else "open"),
+        "auth_mode": "oidc" if oidc.is_configured else ("jwt" if settings.jwt_secret else ("api_key" if settings.forgeai_api_key else "open")),
+        "oidc_configured": oidc.is_configured,
         "sandbox_enabled": settings.sandbox_enabled,
         "active_previews": len([r for r in registry.values() if r.is_alive]),
     }
+
+# ── OAuth 2.0 + OpenID Connect (OIDC) Endpoints ───────────────────────────────
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    """Return current authenticated user and OIDC configuration status."""
+    user = auth.try_get_user(request)
+    if user:
+        return {
+            "authenticated": True,
+            "oidc_configured": oidc.is_configured,
+            "user": {
+                "id": user.user_id,
+                "email": user.email,
+                "name": user.name,
+                "picture": user.picture,
+                "roles": user.roles,
+            },
+        }
+    return {
+        "authenticated": False,
+        "oidc_configured": oidc.is_configured,
+        "user": None,
+    }
+
+@app.get("/api/auth/login")
+async def auth_login(request: Request):
+    """Initiate OAuth 2.0 + OIDC Authorization Code Flow with PKCE."""
+    fallback_redirect = str(request.url_for("auth_callback"))
+    auth_url = await oidc.build_authorization_url(fallback_redirect_uri=fallback_redirect)
+    return RedirectResponse(url=auth_url)
+
+@app.get("/api/auth/callback")
+async def auth_callback(request: Request, code: str = Query(...), state: str = Query(...)):
+    """Handle OIDC provider callback, upsert user in DB, and issue session cookie."""
+    profile = await oidc.exchange_code(code=code, state=state)
+    user_id = f"oidc:{profile['sub']}"
+    user_record = db.upsert_user(
+        user_id=user_id,
+        email=profile.get("email", ""),
+        name=profile.get("name", ""),
+        picture=profile.get("picture", ""),
+        provider="oidc",
+        provider_sub=profile["sub"],
+    )
+    secret = settings.jwt_secret or settings.oidc_client_secret
+    token = create_token(
+        user_id=user_record["id"],
+        email=user_record["email"],
+        name=user_record["name"],
+        picture=user_record["picture"],
+        roles=user_record["roles"],
+        secret=secret,
+        algorithm=settings.jwt_algorithm,
+        expiry_minutes=settings.jwt_expiry_minutes,
+    )
+    response = RedirectResponse(url="/")
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=settings.jwt_expiry_minutes * 60,
+    )
+    return response
+
+@app.post("/api/auth/logout")
+async def auth_logout():
+    """Clear OIDC session cookie."""
+    response = JSONResponse({"status": "logged_out"})
+    response.delete_cookie(SESSION_COOKIE_NAME)
+    return response
 
 @app.get("/api/metrics")
 async def get_metrics(request: Request):
@@ -414,23 +511,85 @@ async def get_metrics(request: Request):
     return metrics.to_dict()
 
 @app.get("/api/forge/projects")
-async def list_projects():
-    """List all synthesized projects available on disk."""
-    projects = []
+async def list_projects(request: Request):
+    """List all synthesized projects from database and sync any disk projects."""
+    user = auth.try_get_user(request)
+    db_projects = db.list_projects(user_id=user.user_id if user else None)
+    known_ids = {p["id"] for p in db_projects}
+    known_slugs = {p.get("slug") for p in db_projects}
+
     if OUTPUT_BASE.exists():
         for d in sorted(OUTPUT_BASE.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-            if d.is_dir():
-                file_count = sum(1 for _ in d.rglob("*") if _.is_file())
-                has_zip = Path(str(d) + ".zip").exists()
-                projects.append({
-                    "id": d.name,
-                    "name": d.name.replace("-", " ").title(),
-                    "path": str(d),
-                    "file_count": file_count,
-                    "has_zip": has_zip,
-                    "updated_at": d.stat().st_mtime,
-                })
-    return {"projects": projects}
+            if d.is_dir() and d.name not in known_ids and d.name not in known_slugs:
+                disk_files = []
+                for f in sorted(d.rglob("*")):
+                    if f.is_file() and not f.name.endswith(".zip") and ".git" not in str(f) and "node_modules" not in str(f):
+                        try:
+                            rel = f.relative_to(d).as_posix()
+                            content = f.read_text(encoding="utf-8", errors="replace")
+                            disk_files.append({"path": rel, "content": content})
+                        except Exception:
+                            pass
+                synced = db.save_project_record(
+                    project_id=d.name,
+                    slug=d.name,
+                    name=d.name.replace("-", " ").title(),
+                    status="COMPLETED",
+                    output_dir=str(d),
+                    files=disk_files,
+                )
+                db_projects.append(synced)
+
+    return {"projects": db_projects}
+
+@app.delete("/api/forge/projects/{project_id}")
+@app.delete("/api/forge/{project_id}")
+async def delete_project_endpoint(project_id: str, request: Request):
+    """Delete a project/task from database, session store, and disk."""
+    user = await verify_api_key(request)
+    auth.require_session_owner(project_id, user)
+
+    # 1. Stop any running preview instance
+    instance = registry.get(project_id)
+    if instance and instance.is_alive:
+        try:
+            instance.process.terminate()
+        except Exception:
+            pass
+    registry.pop(project_id, None)
+
+    # 2. Remove from memory & Redis session store
+    proj_record = db.get_project(project_id)
+    sessions.pop(project_id, None)
+    try:
+        session_manager.delete_session(project_id)
+    except Exception:
+        pass
+
+    # 3. Delete project directory & zip from disk safely
+    candidates = [OUTPUT_BASE / project_id]
+    if proj_record and proj_record.get("slug"):
+        candidates.append(OUTPUT_BASE / proj_record["slug"])
+    if proj_record and proj_record.get("path"):
+        candidates.append(Path(proj_record["path"]))
+
+    deleted_disk = False
+    for target in candidates:
+        resolved = target.resolve()
+        if is_safe_path(OUTPUT_BASE, resolved) and resolved.exists() and resolved.is_dir():
+            shutil.rmtree(resolved, ignore_errors=True)
+            deleted_disk = True
+        zip_file = Path(str(resolved) + ".zip")
+        if is_safe_path(OUTPUT_BASE, zip_file) and zip_file.exists() and zip_file.is_file():
+            zip_file.unlink(missing_ok=True)
+
+    # 4. Delete from database
+    deleted_db = db.delete_project(project_id)
+
+    if not deleted_db and not deleted_disk:
+        raise HTTPException(status_code=404, detail="Project or task not found")
+
+    return {"status": "deleted", "id": project_id}
 
 # ── SSE Streaming Endpoint ────────────────────────────────────────────────────
 
@@ -629,10 +788,31 @@ async def forge_stream(
             except Exception as e:
                 logger.warning(f"Could not persist session to state backend: {e}")
 
+            project_name = plan.project_name if plan else "unknown"
+            project_slug = project_name.strip().lower().replace(" ", "-") if project_name else session_id
+            try:
+                db.save_project_record(
+                    project_id=session_id,
+                    slug=project_slug,
+                    name=project_name.replace("-", " ").title() if project_name else session_id,
+                    query=query,
+                    description=plan.description if plan else "",
+                    status="COMPLETED",
+                    user_id=user.user_id if user else None,
+                    tech_stack=plan.tech_stack if plan else {},
+                    entrypoint=manifest.entrypoint if manifest else "",
+                    run_command=manifest.run_command if manifest else "",
+                    output_dir=output_dir,
+                    terminal_success=terminal_result.get("success", False) if terminal_result else False,
+                    browser_success=browser_result.get("success", False) if browser_result else False,
+                    files=session_payload["files"],
+                )
+            except Exception as e:
+                logger.warning(f"Could not persist project to database: {e}")
+
             duration_s = asyncio.get_event_loop().time() - pipeline_start_time
             metrics.pipeline_duration.observe(duration_s)
 
-            project_name = plan.project_name if plan else "unknown"
             emit_log(f"\n[SYSTEM] Pipeline complete! Project: {project_name}", "tertiary")
             emit({
                 "type": "pipeline_complete",
@@ -698,6 +878,11 @@ async def get_files(session_id: str):
                 for gf in session["files"]
             ]
         }
+
+    # Check database before falling back to disk
+    db_files = db.get_project_files(session_id)
+    if db_files:
+        return {"files": db_files}
 
     target_dir = (OUTPUT_BASE / session_id).resolve()
     if not is_safe_path(OUTPUT_BASE, target_dir) or not target_dir.exists():

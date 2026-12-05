@@ -1,8 +1,15 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Download, ExternalLink, Bell, Sparkles } from "lucide-react";
+import { Download, ExternalLink, LogIn, LogOut } from "lucide-react";
+
+interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  picture?: string;
+}
 
 interface HeaderProps {
   status?: string;
@@ -19,6 +26,27 @@ export default function Header({
 }: HeaderProps) {
   const router = useRouter();
   const [copied, setCopied] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [oidcConfigured, setOidcConfigured] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/auth/me")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) {
+          setOidcConfigured(Boolean(data.oidc_configured));
+          if (data.authenticated && data.user) {
+            setAuthUser(data.user);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    setAuthUser(null);
+  };
 
   const handleSaveClick = () => {
     if (onSave) {
@@ -74,6 +102,27 @@ export default function Header({
           <Download className="w-3.5 h-3.5 text-[#090C12] stroke-[2.5]" />
           <span>{copied ? "Saved!" : "Save"}</span>
         </button>
+
+        {/* OAuth 2.0 / OIDC Sign In or User Pill */}
+        {authUser ? (
+          <button
+            onClick={handleLogout}
+            className="h-8 md:h-9 px-3 rounded-full glass-pill text-zinc-200 hover:text-white transition-all text-xs flex items-center gap-1.5 active:scale-95"
+            title={`Signed in as ${authUser.email || authUser.name} — Click to sign out`}
+          >
+            <span className="w-2 h-2 rounded-full bg-blue-400" />
+            <span className="hidden sm:inline max-w-[100px] truncate">{authUser.name || authUser.email}</span>
+            <LogOut className="w-3.5 h-3.5 text-zinc-400" />
+          </button>
+        ) : oidcConfigured ? (
+          <a
+            href="/api/auth/login"
+            className="h-8 md:h-9 px-3 rounded-full glass-pill text-blue-300 hover:text-white border-blue-400/30 transition-all text-xs flex items-center gap-1.5 active:scale-95"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Sign In</span>
+          </a>
+        ) : null}
 
         {/* Expand / Fullscreen Button (desktop/tablet) */}
         <button

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import WorkspacePage from "./workspace/page";
 import Link from "next/link";
 import {
@@ -19,6 +19,16 @@ import {
 
 export default function HomePage() {
   const [viewMode, setViewMode] = useState<"canvas" | "dashboard">("canvas");
+  const [recentProjects, setRecentProjects] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (viewMode === "dashboard") {
+      fetch("/api/forge/projects")
+        .then((res) => (res.ok ? res.json() : { projects: [] }))
+        .then((data) => setRecentProjects(data.projects || []))
+        .catch(() => {});
+    }
+  }, [viewMode]);
 
   // If in canvas mode (default), show the exact target reference interface!
   if (viewMode === "canvas") {
@@ -151,71 +161,38 @@ export default function HomePage() {
           </div>
 
           <div className="space-y-3">
-            {/* Task Item 1 */}
-            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.06] hover:border-white/10 transition-all">
-              <div className="flex items-start justify-between gap-4 mb-3">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-xs font-semibold text-white">
-                      Task #8821: OAuth NextAuth Implementation
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-mono font-medium">
-                      CODING [Stage 4/8]
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-400">
-                    Writing callback handlers and Supabase session bridge tokens
-                  </p>
-                </div>
-                <Link
-                  href="/workspace?session_id=8821"
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors shrink-0"
+            {recentProjects.length === 0 ? (
+              <div className="p-6 rounded-2xl bg-white/[0.02] border border-white/[0.06] text-center text-xs text-zinc-400">
+                No projects yet. Switch to Canvas View or click a workflow above to generate one.
+              </div>
+            ) : (
+              recentProjects.slice(0, 4).map((p) => (
+                <div
+                  key={p.id}
+                  className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.06] hover:border-white/10 transition-all flex items-center justify-between gap-4"
                 >
-                  Open Canvas
-                </Link>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 py-2 border-y border-white/[0.05] text-[11px] text-zinc-400 font-mono">
-                <div>Elapsed: <span className="text-zinc-200">08:42</span></div>
-                <div>Diff: <span className="text-emerald-400">18 files</span></div>
-                <div>Tests: <span className="text-zinc-200">89.4% PASS</span></div>
-              </div>
-
-              <div className="mt-3">
-                <div className="flex justify-between text-[10px] text-zinc-500 mb-1">
-                  <span>Synthesizing JWT strategy</span>
-                  <span className="text-blue-400 font-semibold">54%</span>
-                </div>
-                <div className="w-full h-1.5 bg-black/40 rounded-full overflow-hidden">
-                  <div className="h-full bg-blue-500 rounded-full w-[54%]" />
-                </div>
-              </div>
-            </div>
-
-            {/* Task Item 2 */}
-            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.06] hover:border-white/10 transition-all">
-              <div className="flex items-start justify-between gap-4 mb-2">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-xs font-semibold text-white">
-                      Task #8820: Production Vercel Deployment
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-mono font-medium">
-                      COMPLETED
-                    </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="text-xs font-semibold text-white truncate">
+                        {p.name}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-mono font-medium">
+                        {p.status || "COMPLETED"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-400 truncate">
+                      {p.query || p.description || `${p.file_count} files`}
+                    </p>
                   </div>
-                  <p className="text-xs text-zinc-400">
-                    Playwright E2E smoke tests verified on Chromium headless
-                  </p>
+                  <Link
+                    href={`/workspace?session_id=${encodeURIComponent(p.id)}`}
+                    className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors shrink-0"
+                  >
+                    Open Canvas
+                  </Link>
                 </div>
-                <Link
-                  href="/workspace"
-                  className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 text-xs font-medium transition-colors shrink-0"
-                >
-                  Inspect
-                </Link>
-              </div>
-            </div>
+              ))
+            )}
           </div>
         </div>
 

@@ -60,21 +60,13 @@ export default function Sidebar() {
     { label: "Tasks & Pipelines", href: "/tasks", icon: Grid },
   ];
 
-  const defaultProjects = [
-    { id: "se-browser-agent", name: "SE Browser Agent", status: "LIVE", branch: "main", color: "bg-emerald-400" },
-    { id: "ai-researcher", name: "AI Researcher", status: "IDLE", branch: "dev", color: "bg-zinc-500" },
-    { id: "vision-rag", name: "Vision RAG", status: "RUNNING", branch: "feat/cdp", color: "bg-blue-400" },
-  ];
-
-  const displayProjects = backendProjects.length > 0
-    ? backendProjects.map((bp) => ({
-        id: bp.id,
-        name: bp.name,
-        status: `${bp.file_count} files`,
-        branch: bp.has_zip ? "zip available" : "workspace",
-        color: "bg-blue-400",
-      }))
-    : defaultProjects;
+  const displayProjects = backendProjects.map((bp) => ({
+    id: bp.id,
+    name: bp.name,
+    status: `${bp.file_count} files`,
+    branch: bp.has_zip ? "zip available" : "workspace",
+    color: "bg-blue-400",
+  }));
 
   const filteredProjects = displayProjects.filter(p =>
     p.name.toLowerCase().includes(searchQuery.toLowerCase())
