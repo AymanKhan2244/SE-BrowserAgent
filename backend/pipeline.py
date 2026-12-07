@@ -37,37 +37,38 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from langchain_groq import ChatGroq
+from langchain_nvidia_ai_endpoints import ChatNVIDIA
 default_key = (
-    os.getenv("GROQ_API_KEY")
-    or os.getenv("GROQ_API_KEY1")
-    or os.getenv("GROQ_API_KEY2")
-    or os.getenv("GROQ_API_KEY3")
-    or os.getenv("GROQ_API_KEY4")
+    os.getenv("NVIDIA_API_KEY")
+    or os.getenv("NVIDIA_API_KEY1")
+    or os.getenv("NVIDIA_API_KEY2")
+    or os.getenv("NVIDIA_API_KEY3")
+    or os.getenv("NVIDIA_API_KEY4")
     or ""
 ).strip()
 
-planner_key = (os.getenv("GROQ_API_KEY1") or "").strip() or default_key
-architect_key = (os.getenv("GROQ_API_KEY2") or "").strip() or default_key
-coder_key = (os.getenv("GROQ_API_KEY3") or "").strip() or default_key
-debugger_key = (os.getenv("GROQ_API_KEY4") or "").strip() or default_key
+planner_key = (os.getenv("NVIDIA_API_KEY1") or "").strip() or default_key
+architect_key = (os.getenv("NVIDIA_API_KEY2") or "").strip() or default_key
+coder_key = (os.getenv("NVIDIA_API_KEY3") or "").strip() or default_key
+debugger_key = (os.getenv("NVIDIA_API_KEY4") or "").strip() or default_key
 
 if default_key:
-    os.environ["GROQ_API_KEY"] = default_key
+    os.environ["NVIDIA_API_KEY"] = default_key
 if planner_key:
-    os.environ["GROQ_API_KEY1"] = planner_key
+    os.environ["NVIDIA_API_KEY1"] = planner_key
 if architect_key:
-    os.environ["GROQ_API_KEY2"] = architect_key
+    os.environ["NVIDIA_API_KEY2"] = architect_key
 if coder_key:
-    os.environ["GROQ_API_KEY3"] = coder_key
+    os.environ["NVIDIA_API_KEY3"] = coder_key
 if debugger_key:
-    os.environ["GROQ_API_KEY4"] = debugger_key
+    os.environ["NVIDIA_API_KEY4"] = debugger_key
 
 
 
-llm_planner = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= planner_key)
-llm_architect =  ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= architect_key)
-llm_coder = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= coder_key)
-llm_debugger = ChatGroq(model="openai/gpt-oss-120b", temperature=0.2, api_key= debugger_key)
+llm_planner = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= planner_key)
+llm_architect =  ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= architect_key)
+llm_coder = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= coder_key)
+llm_debugger = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= debugger_key)
 # ── LLM setup ──────────────────────────────────────────────────────────────────
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
