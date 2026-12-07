@@ -65,10 +65,11 @@ if debugger_key:
 
 
 
-llm_planner = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= planner_key)
-llm_architect =  ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= architect_key)
-llm_coder = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= coder_key)
-llm_debugger = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, api_key= debugger_key)
+llm_planner = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=4096, api_key=planner_key)
+llm_architect = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=4096, api_key=architect_key)
+llm_coder = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.15, max_completion_tokens=8192, api_key=coder_key)
+llm_debugger = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.1, max_completion_tokens=8192, api_key=debugger_key)
+llm_fallback = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=8192, api_key=default_key)
 # ── LLM setup ──────────────────────────────────────────────────────────────────
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
@@ -314,56 +315,100 @@ def _sort_files_by_dependencies(files: List[FileSpec]) -> List[FileSpec]:
 
 
 def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[GeneratedFile]:
-    print(f"\n[3/4] Coding Agent generating {len(manifest.files)} files...")
-    project_overview = (
-        f"Project: {manifest.project_name}\n"
-        f"Description: {plan.description}\n"
-        f"Tech Stack: {plan.tech_stack}\n"
-        f"Entrypoint: {manifest.entrypoint}\n"
-        f"Run: {manifest.run_command}"
+    logger.info(f"[3/4] Coding Agent generating {len(manifest.files)} files in dependency order...")
+    features_txt = (
+        "\n".join(f"  - {f}" for f in plan.features)
+        if plan.features
+        else "  - Core application functionality"
     )
     all_files_txt = "\n".join(
         f"  {f.path}  ->  {f.responsibility} (imports: {', '.join(f.imports_from) or 'none'})"
         for f in manifest.files
     )
+    tech_stack_str = (
+        json.dumps(plan.tech_stack)
+        if isinstance(plan.tech_stack, dict)
+        else str(plan.tech_stack)
+    )
 
-    # Sort files topologically so foundational files are created first
+    # Sort files topologically so foundational files are generated first
     ordered_specs = _sort_files_by_dependencies(manifest.files)
 
-    generated: List[GeneratedFile] = []
-    for i, file_spec in enumerate(manifest.files, 1):
-        print(f"     [{i:02d}/{len(manifest.files):02d}] Generating {file_spec.path} ...", end=" ", flush=True)
-        
-        # Build context from previously generated files
-        context_files = ""
-        for gf in generated:
-            if gf.path in file_spec.imports_from or any(dep in gf.path for dep in file_spec.imports_from):
-                context_files += f"\n--- {gf.path} ---\n{gf.content}\n"
-        if not context_files:
-            context_files = "(No dependencies generated yet or no dependencies specified.)"
+    generated_map: Dict[str, GeneratedFile] = {}
+    for i, file_spec in enumerate(ordered_specs, 1):
+        logger.info(f"     [{i:02d}/{len(ordered_specs):02d}] Generating {file_spec.path} ...")
 
-        try:
-            response = (CODING_PROMPT | llm_coder).invoke(
-                {
-                    "project_overview": project_overview,
-                    "all_files": all_files_txt,
-                    "context_files": context_files,
-                    "file_path": file_spec.path,
-                    "responsibility": file_spec.responsibility,
-                    "imports_from": ", ".join(file_spec.imports_from) or "none",
-                }
+        # Build ground-truth context from previously generated files
+        context_parts = []
+        is_manifest_file = Path(file_spec.path).name in {"requirements.txt", "package.json", "pyproject.toml"}
+        for path, gf in generated_map.items():
+            is_direct_dep = (path in file_spec.imports_from) or any(
+                d in path for d in file_spec.imports_from
             )
-            content = response.content.strip()
-            # Strip accidental markdown code fences if the model adds them
-            if content.startswith("```"):
-                lines = content.splitlines()
-                content = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
-            generated.append(GeneratedFile(path=file_spec.path, content=content))
-            print("OK")
-        except Exception as exc:
-            print(f"FAILED  ({exc})")
-            generated.append(GeneratedFile(path=file_spec.path, content=f"# Generation failed: {exc}\n"))
-    return generated
+            is_core_module = any(
+                k in path.lower()
+                for k in ["model", "schema", "config", "util", "types", "route", "main", "app", "index"]
+            )
+            if is_direct_dep or is_core_module or is_manifest_file:
+                limit = 1200 if is_manifest_file else 3500
+                preview = gf.content
+                if len(preview) > limit:
+                    preview = preview[:limit] + "\n# ... (truncated for length)"
+                context_parts.append(f"--- {gf.path} ---\n{preview}")
+
+        context_files = (
+            "\n\n".join(context_parts)
+            if context_parts
+            else "(No prior dependencies generated yet.)"
+        )
+
+        inputs = {
+            "project_name": manifest.project_name,
+            "project_description": plan.description,
+            "tech_stack": tech_stack_str,
+            "features": features_txt,
+            "entrypoint": manifest.entrypoint,
+            "run_command": manifest.run_command,
+            "all_files": all_files_txt,
+            "context_files": context_files,
+            "file_path": file_spec.path,
+            "responsibility": file_spec.responsibility,
+            "imports_from": ", ".join(file_spec.imports_from) or "none",
+        }
+
+        content = ""
+        max_attempts = 3
+        for attempt in range(max_attempts):
+            try:
+                active_llm = llm_coder if attempt < max_attempts - 1 else llm_fallback
+                response = (CODING_PROMPT | active_llm).invoke(inputs)
+                raw_text = (response.content or "").strip()
+                content = _strip_markdown_fences(raw_text)
+                if content:
+                    break
+            except Exception as exc:
+                exc_str = str(exc)
+                if "429" in exc_str or "rate_limit" in exc_str.lower():
+                    wait_match = _re.search(r"try again in (\d+\.?\d*)", exc_str)
+                    wait_time = float(wait_match.group(1)) + 1.0 if wait_match else (4.0 * (attempt + 1))
+                    logger.warning(f"     [RATE LIMITED] {file_spec.path} — waiting {wait_time:.1f}s")
+                    _time.sleep(wait_time)
+                    continue
+                logger.warning(
+                    f"     [{i:02d}/{len(ordered_specs):02d}] Attempt {attempt + 1} failed for {file_spec.path}: {exc}"
+                )
+                if attempt == max_attempts - 1:
+                    content = f"# Generation failed: {exc}\n"
+
+        gf = GeneratedFile(path=file_spec.path, content=content)
+        generated_map[file_spec.path] = gf
+        logger.info(f"     [{i:02d}/{len(ordered_specs):02d}] {file_spec.path} OK ({len(content)} bytes)")
+
+    # Preserve original manifest order
+    return [
+        generated_map.get(f.path, GeneratedFile(path=f.path, content=""))
+        for f in manifest.files
+    ]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -611,19 +656,46 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
         }
 
     # --- Install dependencies ---
-    if (root / "requirements.txt").exists():
-        if _is_command_allowed(install_command):
-            commands.append(install_command)
+    install_cmd = (install_command or "").strip()
+    no_op_install = not install_cmd or install_cmd.startswith("#") or install_cmd.lower() in {"none", "n/a", "skip"}
+
+    if (root / "requirements.txt").exists() and not no_op_install:
+        if _is_command_allowed(install_cmd):
+            # Normalize pip install to current Python executable (avoids PEP 668 / PATH issues)
+            if install_cmd.startswith("pip install") or install_cmd.startswith("pip3 install"):
+                sub_args = install_cmd.split(maxsplit=2)[-1] if len(install_cmd.split()) > 2 else ""
+                install_cmd = f'"{sys.executable}" -m pip install {sub_args}'.strip()
+            commands.append(install_cmd)
         else:
-            logger.warning(f"     SECURITY: install command '{install_command}' not in whitelist, skipping")
+            logger.warning(f"     SECURITY: install command '{install_cmd}' not in whitelist, skipping")
+    elif (root / "package.json").exists() and not no_op_install:
+        if _is_command_allowed(install_cmd):
+            commands.append(install_cmd)
     else:
-        logger.warning("     WARNING: requirements.txt not found, skipping install")
+        logger.info("     No dependency install required, skipping install")
 
     # --- Compile-check every Python file ---
     py_files = list(root.rglob("*.py"))
     if py_files:
         relative_paths = " ".join(f'"{p.relative_to(root)}"' for p in py_files)
         commands.append(f'"{sys.executable}" -m py_compile {relative_paths}')
+
+    # --- Validate JSON files (e.g., package.json) ---
+    json_files = [p for p in root.rglob("*.json") if "node_modules" not in str(p)]
+    for jf in json_files:
+        try:
+            json.loads(jf.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            stderr_logs.append(f"\n===== JSON check: {jf.relative_to(root)} =====\nInvalid JSON: {exc}")
+            final_exit_code = -1
+
+    # --- Syntax-check JS files if node is available ---
+    js_files = [p for p in root.rglob("*.js") if "node_modules" not in str(p)]
+    if js_files:
+        import shutil as _shutil
+        if _shutil.which("node"):
+            for jsf in js_files[:20]:
+                commands.append(f'node --check "{jsf.relative_to(root)}"')
 
     for command in commands:
         logger.info(f"     $ {command}")

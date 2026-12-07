@@ -1,6 +1,8 @@
+import os
 import re
 import sys
 import time
+import signal
 import socket
 import logging
 import subprocess
@@ -174,20 +176,29 @@ def browser_agent(
     # Ensure port does not conflict with ForgeAI (port 8000)
     if port == 8000:
         port = _get_free_port(preferred=8080)
-        if "--port" not in adjusted_run_command:
+        if re.search(r"http\.server\s+8000\b", adjusted_run_command):
+            adjusted_run_command = re.sub(r"(http\.server\s+)8000\b", rf"\g<1>{port}", adjusted_run_command)
+        elif re.search(r"--port[=\s]+8000\b", adjusted_run_command):
+            adjusted_run_command = re.sub(r"(--port[=\s]+)8000\b", rf"\g<1>{port}", adjusted_run_command)
+        elif "--port" not in adjusted_run_command and any(
+            k in adjusted_run_command.lower() for k in ("uvicorn", "fastapi", "streamlit")
+        ):
             adjusted_run_command += f" --port {port}"
 
     url = f'http://{host}:{port}/'
     logger.info(f'     App URL      : {url}')
     logger.info(f'     Run command  : {adjusted_run_command}')
 
+    proc_env = {**os.environ, "PORT": str(port)}
     try:
         app_process = subprocess.Popen(
             adjusted_run_command,
             cwd=str(root),
+            env=proc_env,
             shell=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            start_new_session=True,
         )
     except Exception as exc:
         logger.error(f'     ERROR: Could not start the app: {exc}')
@@ -242,6 +253,14 @@ def browser_agent(
             context = browser.new_context()
             page = context.new_page()
 
+            page.on("pageerror", lambda err: errors.append(f"Uncaught JS error: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"Console error: {msg.text}")
+                if msg.type == "error" and "favicon.ico" not in msg.text
+                else None,
+            )
+
             try:
                 response = page.goto(url, wait_until='networkidle', timeout=15000)
                 status_code = response.status if response else None
@@ -276,7 +295,10 @@ def browser_agent(
     except Exception as exc:
         errors.append(f'Playwright error: {exc}')
     finally:
-        app_process.kill()
+        try:
+            os.killpg(os.getpgid(app_process.pid), signal.SIGKILL)
+        except Exception:
+            app_process.kill()
         try:
             app_process.wait(timeout=5)
         except Exception:
