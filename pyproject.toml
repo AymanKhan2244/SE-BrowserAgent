@@ -21,9 +21,12 @@ dependencies = [
     "slowapi>=0.1.9",
     "langchain-community>=0.2.0",
     "typing-extensions>=4.12.0",
-    "PyJWT>=2.8.0",
+    "pyjwt>=2.8.0",
     "sqlalchemy>=2.0.0",
     "redis>=5.0.0",
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+    "ipykernel>=7.4.0",
 ]
 
 [project.optional-dependencies]
