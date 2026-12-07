@@ -143,6 +143,56 @@ class GeneratedFile(BaseModel):
     content: str = Field(description="Complete, production-ready source code for this file")
 
 
+def _extract_json_object(raw_text: str) -> str:
+    """Extract a JSON object from raw LLM text or markdown fences."""
+    text = raw_text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines[-1].strip() == "```":
+            text = "\n".join(lines[1:-1]).strip()
+        else:
+            text = "\n".join(lines[1:]).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return text[start : end + 1]
+    return text
+
+
+def _invoke_structured(prompt_template: ChatPromptTemplate, llm: Any, schema_cls: Any, inputs: Dict[str, Any]) -> Any:
+    """
+    Invoke an LLM and parse a strict Pydantic model without relying on provider-specific
+    `guided_json` payloads (which some NVIDIA NIM endpoints reject with HTTP 400).
+    """
+    schema_json = json.dumps(schema_cls.model_json_schema(), indent=2)
+    messages = prompt_template.format_messages(**inputs)
+    messages.append(
+        (
+            "system",
+            "Return ONLY a single valid JSON object matching this JSON Schema. "
+            "Do NOT include markdown fences, comments, or any text outside the JSON object.\n\n"
+            f"JSON Schema:\n{schema_json}",
+        )
+    )
+
+    last_exc = None
+    for attempt in range(3):
+        try:
+            resp = llm.invoke(messages)
+            raw = resp.content if hasattr(resp, "content") else str(resp)
+            json_str = _extract_json_object(raw)
+            return schema_cls.model_validate_json(json_str)
+        except Exception as exc:
+            last_exc = exc
+            exc_str = str(exc)
+            if "429" in exc_str or "rate_limit" in exc_str.lower():
+                import time as _t
+                _t.sleep(3.0 * (attempt + 1))
+                continue
+            logger.warning(f"Structured output parse attempt {attempt + 1} failed: {exc}")
+    raise last_exc
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Agent 1 – Planner
 # ══════════════════════════════════════════════════════════════════════════════
@@ -164,8 +214,7 @@ User request:
 
 def planner_agent(query: str) -> PlannerOutput:
     logger.info("[1/4] Planner Agent running...")
-    chain = PLANNER_PROMPT | llm_planner.with_structured_output(PlannerOutput)
-    result = chain.invoke({"query": query})
+    result = _invoke_structured(PLANNER_PROMPT, llm_planner, PlannerOutput, {"query": query})
     logger.info(f"     Project  : {result.project_name}")
     logger.info(f"     Stack    : {result.tech_stack}")
     logger.info(f"     Features : {len(result.features)} features")
@@ -201,8 +250,7 @@ def architect_agent(plan: PlannerOutput) -> ProjectManifest:
         f"Tech Stack: {plan.tech_stack}\n"
         f"Features:\n" + "\n".join(f"  - {f}" for f in plan.features)
     )
-    chain = ARCHITECT_PROMPT | llm_architect.with_structured_output(ProjectManifest)
-    result = chain.invoke({"spec": spec_text})
+    result = _invoke_structured(ARCHITECT_PROMPT, llm_architect, ProjectManifest, {"spec": spec_text})
     logger.info(f"     Files planned : {len(result.files)}")
     logger.info(f"     Entrypoint    : {result.entrypoint}")
     logger.info(f"     Run with      : {result.run_command}")
