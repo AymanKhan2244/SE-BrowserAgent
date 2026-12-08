@@ -677,8 +677,8 @@ async def forge_stream(
     if user:
         session_ownership.register(session_id, user.user_id)
     metrics.pipeline_runs.inc()
-    pipeline_start_time = asyncio.get_event_loop().time()
     loop = asyncio.get_running_loop()
+    pipeline_start_time = loop.time()
     queue: asyncio.Queue = asyncio.Queue()
 
     def emit(event: Optional[dict]):
@@ -876,7 +876,7 @@ async def forge_stream(
             except Exception as e:
                 logger.warning(f"Could not persist project to database: {e}")
 
-            duration_s = asyncio.get_event_loop().time() - pipeline_start_time
+            duration_s = loop.time() - pipeline_start_time
             metrics.pipeline_duration.observe(duration_s)
 
             emit_log(f"\n[SYSTEM] Pipeline complete! Project: {project_name}", "tertiary")

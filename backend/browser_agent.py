@@ -118,9 +118,12 @@ def browser_agent(
     logger.info('[6/6] Browser Agent testing the generated app...')
     root = Path(project_root)
 
-    # Sanitize run_command to use sys.executable for python commands
+    # Sanitize run_command: handle macOS/Linux open commands for static HTML apps & sys.executable for python
     cmd_parts = run_command.strip()
-    if cmd_parts.startswith("python "):
+    if cmd_parts.startswith(("open ", "xdg-open ", "start ")) or cmd_parts.endswith(".html"):
+        serve_dir = "frontend" if (root / "frontend" / "index.html").exists() else "."
+        adjusted_run_command = f'"{sys.executable}" -m http.server 8000 --directory {serve_dir}'
+    elif cmd_parts.startswith("python "):
         adjusted_run_command = f'"{sys.executable}" {cmd_parts[7:]}'
     elif cmd_parts.startswith("python3 "):
         adjusted_run_command = f'"{sys.executable}" {cmd_parts[8:]}'

@@ -235,7 +235,7 @@ CRITICAL RULES:
 3. Every entity or core logic should be well-organized into separate files (e.g., routes, services, models) according to the chosen framework's best practices.
 4. Include ALL necessary files: source code, frontend assets (if applicable), configuration, requirements/package files, and README.md.
 5. Aim for enough files to be real but not bloated (typically 5-15 files).
-6. The app must run with a single main command (e.g., `npm start`, `python main.py`, `uvicorn ...`).
+6. The app must run with a single main command (e.g., `npm start`, `python main.py`, `uvicorn ...`). For static HTML/CSS/JS apps, `run_command` MUST be `python -m http.server 8000` (or `python -m http.server 8000 --directory frontend`), NEVER `open index.html` or `xdg-open`.
 
 Specification:
 {spec}
