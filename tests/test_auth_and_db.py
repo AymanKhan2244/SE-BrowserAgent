@@ -51,6 +51,16 @@ class TestLocalAndOIDCAuth:
         assert OIDCClient().is_configured is False
         assert OIDCClient(issuer="https://accounts.google.com", client_id="c", client_secret="s").is_configured is True
 
+    def test_google_auth_status_and_health(self):
+        client = TestClient(app)
+        me = client.get("/api/auth/me")
+        assert me.status_code == 200
+        assert "google_configured" in me.json()
+
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert "google_configured" in health.json()
+
 
 class TestDatabaseAndDeleteAPI:
     def test_database_crud_and_delete(self, tmp_path):
@@ -80,3 +90,8 @@ class TestDatabaseAndDeleteAPI:
         res_del = client.delete(f"/api/forge/projects/{slug}")
         assert res_del.status_code == 200
         assert not proj_dir.exists()
+
+    def test_mysql_url_normalization(self):
+        db = DatabaseManager("mysql://user:pass@localhost:3306/forgeai")
+        assert db.url == "mysql+pymysql://user:pass@localhost:3306/forgeai"
+        assert db.engine.dialect.name == "mysql"

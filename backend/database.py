@@ -105,14 +105,17 @@ class DatabaseManager:
         url = (database_url or "sqlite:///./forgeai.db").strip()
         if url.startswith("postgres://"):
             url = url.replace("postgres://", "postgresql://", 1)
+        elif url.startswith("mysql://"):
+            url = url.replace("mysql://", "mysql+pymysql://", 1)
 
-        connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+        is_sqlite = url.startswith("sqlite")
+        connect_args = {"check_same_thread": False} if is_sqlite else {}
+        engine_kwargs = {"connect_args": connect_args, "pool_pre_ping": True}
+        if not is_sqlite:
+            engine_kwargs["pool_recycle"] = 3600
+
         self.url = url
-        self.engine = create_engine(
-            url,
-            connect_args=connect_args,
-            pool_pre_ping=True,
-        )
+        self.engine = create_engine(url, **engine_kwargs)
         self.SessionLocal = sessionmaker(
             autocommit=False,
             autoflush=False,

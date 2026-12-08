@@ -107,12 +107,25 @@ oidc = OIDCClient(
     scopes=settings.oidc_scopes,
 )
 
+# Initialize dedicated Google OAuth 2.0 + OIDC client
+google_oidc = OIDCClient(
+    issuer="https://accounts.google.com",
+    client_id=settings.google_client_id or (
+        settings.oidc_client_id if "accounts.google.com" in settings.oidc_issuer else ""
+    ),
+    client_secret=settings.google_client_secret or (
+        settings.oidc_client_secret if "accounts.google.com" in settings.oidc_issuer else ""
+    ),
+    redirect_uri=settings.google_redirect_uri or settings.oidc_redirect_uri,
+    scopes="openid email profile",
+)
+
 # Initialize auth middleware
 auth = AuthMiddleware(
     api_key=settings.forgeai_api_key,
     jwt_secret=settings.jwt_secret,
     jwt_algorithm=settings.jwt_algorithm,
-    oidc_configured=oidc.is_configured,
+    oidc_configured=oidc.is_configured or google_oidc.is_configured,
 )
 
 # Initialize persistent database
@@ -427,8 +440,9 @@ async def health_check():
         "version": "3.0.0",
         "database": db_health,
         "state_backend": state_health,
-        "auth_mode": "oidc" if oidc.is_configured else ("jwt" if settings.jwt_secret else ("api_key" if settings.forgeai_api_key else "open")),
+        "auth_mode": "oidc" if (oidc.is_configured or google_oidc.is_configured) else ("jwt" if settings.jwt_secret else ("api_key" if settings.forgeai_api_key else "open")),
         "oidc_configured": oidc.is_configured,
+        "google_configured": google_oidc.is_configured,
         "sandbox_enabled": settings.sandbox_enabled,
         "active_previews": len([r for r in registry.values() if r.is_alive]),
     }
@@ -513,6 +527,7 @@ async def auth_me(request: Request):
         return {
             "authenticated": True,
             "oidc_configured": oidc.is_configured,
+            "google_configured": google_oidc.is_configured,
             "user": {
                 "id": user.user_id,
                 "email": user.email,
@@ -524,8 +539,30 @@ async def auth_me(request: Request):
     return {
         "authenticated": False,
         "oidc_configured": oidc.is_configured,
+        "google_configured": google_oidc.is_configured,
         "user": None,
     }
+
+def _issue_oidc_redirect_response(user_record: Dict[str, Any]) -> RedirectResponse:
+    token = create_token(
+        user_id=user_record["id"],
+        email=user_record["email"],
+        name=user_record["name"],
+        picture=user_record["picture"],
+        roles=user_record["roles"],
+        secret=auth.get_token_secret(),
+        algorithm=settings.jwt_algorithm,
+        expiry_minutes=settings.jwt_expiry_minutes,
+    )
+    response = RedirectResponse(url="/")
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=settings.jwt_expiry_minutes * 60,
+    )
+    return response
 
 @app.get("/api/auth/login")
 async def auth_login(request: Request):
@@ -547,25 +584,29 @@ async def auth_callback(request: Request, code: str = Query(...), state: str = Q
         provider="oidc",
         provider_sub=profile["sub"],
     )
-    token = create_token(
-        user_id=user_record["id"],
-        email=user_record["email"],
-        name=user_record["name"],
-        picture=user_record["picture"],
-        roles=user_record["roles"],
-        secret=auth.get_token_secret(),
-        algorithm=settings.jwt_algorithm,
-        expiry_minutes=settings.jwt_expiry_minutes,
+    return _issue_oidc_redirect_response(user_record)
+
+@app.get("/api/auth/google/login")
+async def google_auth_login(request: Request):
+    """Initiate Google OAuth 2.0 + OIDC Authorization Code Flow with PKCE."""
+    fallback_redirect = str(request.url_for("google_auth_callback"))
+    auth_url = await google_oidc.build_authorization_url(fallback_redirect_uri=fallback_redirect)
+    return RedirectResponse(url=auth_url)
+
+@app.get("/api/auth/google/callback")
+async def google_auth_callback(request: Request, code: str = Query(...), state: str = Query(...)):
+    """Handle Google OAuth callback, upsert user in DB, and issue session cookie."""
+    profile = await google_oidc.exchange_code(code=code, state=state)
+    user_id = f"google:{profile['sub']}"
+    user_record = db.upsert_user(
+        user_id=user_id,
+        email=profile.get("email", ""),
+        name=profile.get("name", ""),
+        picture=profile.get("picture", ""),
+        provider="google",
+        provider_sub=profile["sub"],
     )
-    response = RedirectResponse(url="/")
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        max_age=settings.jwt_expiry_minutes * 60,
-    )
-    return response
+    return _issue_oidc_redirect_response(user_record)
 
 @app.post("/api/auth/logout")
 async def auth_logout():

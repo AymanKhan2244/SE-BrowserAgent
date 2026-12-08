@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     oidc_client_secret: str = Field(default="", alias="OIDC_CLIENT_SECRET")
     oidc_redirect_uri: str = Field(default="", alias="OIDC_REDIRECT_URI")
     oidc_scopes: str = Field(default="openid email profile", alias="OIDC_SCOPES")
+    google_client_id: str = Field(default="", alias="GOOGLE_CLIENT_ID")
+    google_client_secret: str = Field(default="", alias="GOOGLE_CLIENT_SECRET")
+    google_redirect_uri: str = Field(default="", alias="GOOGLE_REDIRECT_URI")
     allowed_origins: List[str] = Field(
         default=[
             "http://localhost:3000",
