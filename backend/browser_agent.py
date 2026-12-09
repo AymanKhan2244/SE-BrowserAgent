@@ -274,18 +274,22 @@ def browser_agent(
 
             page.wait_for_timeout(2000)
 
-            page_title = page.title()
-            if not page_title.strip():
-                errors.append('Page title is empty - the page may not have loaded correctly.')
-            else:
-                logger.info(f'     Page title   : {page_title}')
-
+            body_text = ''
             try:
                 body_text = page.locator('body').inner_text(timeout=5000)
                 if len(body_text.strip()) < 5:
                     errors.append('Page body appears empty - the app may have crashed.')
             except Exception:
                 errors.append('Could not read page body content.')
+
+            page_title = page.title()
+            if not page_title.strip():
+                if len(body_text.strip()) < 5 or status_code is None or status_code >= 400:
+                    errors.append('Page title is empty - the page may not have loaded correctly.')
+                else:
+                    logger.info('     Page title   : (empty, but body rendered OK)')
+            else:
+                logger.info(f'     Page title   : {page_title}')
 
             page.screenshot(path=screenshot_path, full_page=True)
             logger.info(f'     Screenshot   : {screenshot_path}')

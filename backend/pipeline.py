@@ -190,6 +190,7 @@ def _invoke_structured(prompt_template: ChatPromptTemplate, llm: Any, schema_cls
                 _t.sleep(3.0 * (attempt + 1))
                 continue
             logger.warning(f"Structured output parse attempt {attempt + 1} failed: {exc}")
+    # pyrefly: ignore[bad-raise]
     raise last_exc
 
 
@@ -315,7 +316,7 @@ STRICT ACCURACY & PRODUCTION QUALITY RULES
      * You MUST actively instantiate the application, register/include all routers, controllers, blueprints, or routes.
      * Configure CORS middleware (allow origins *, allow methods *, allow headers *).
      * Provide a health/root endpoint (e.g., @app.get("/") returning status ok).
-   - Static / UI Files: If writing HTML/CSS/JS, ensure all script tags, stylesheets, and fetch/API endpoints match the exact backend routes and paths defined in the project.
+   - Static / UI Files: If writing HTML/CSS/JS, always include a non-empty `<title>` tag in `<head>`, and ensure all script tags, stylesheets, and fetch/API endpoints match the exact backend routes and paths defined in the project.
 
 4. DEPENDENCY & STACK CONSTRAINTS:
    - If this is `requirements.txt`: List exact, modern, compatible package versions for every external library imported across the project (e.g. fastapi>=0.100.0, uvicorn>=0.23.0). Do not include Python standard library modules (e.g. sqlite3, sys, math, os, re, json, pathlib).
