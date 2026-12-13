@@ -95,3 +95,35 @@ class TestDatabaseAndDeleteAPI:
         db = DatabaseManager("mysql://user:pass@localhost:3306/forgeai")
         assert db.url == "mysql+pymysql://user:pass@localhost:3306/forgeai"
         assert db.engine.dialect.name == "mysql"
+
+    def test_per_user_project_isolation(self, tmp_path):
+        db = DatabaseManager(f"sqlite:///{tmp_path / 'isolation.db'}")
+        db.init_db()
+        db.upsert_user(user_id="google:111", email="alice@gmail.com", name="Alice", provider="google")
+        db.upsert_user(user_id="google:222", email="bob@gmail.com", name="Bob", provider="google")
+
+        db.save_project_record(
+            project_id="proj-a",
+            slug="proj-a",
+            name="Alice App",
+            user_id="google:111",
+            files=[{"path": "app.py", "content": "print('alice')"}],
+        )
+        db.save_project_record(
+            project_id="proj-b",
+            slug="proj-b",
+            name="Bob App",
+            user_id="google:222",
+            files=[{"path": "app.py", "content": "print('bob')"}],
+        )
+        db.save_project_record(
+            project_id="proj-anon",
+            slug="proj-anon",
+            name="Legacy Anon",
+            user_id=None,
+        )
+
+        alice_projects = db.list_projects(user_id="google:111")
+        bob_projects = db.list_projects(user_id="google:222")
+        assert [p["id"] for p in alice_projects] == ["proj-a"]
+        assert [p["id"] for p in bob_projects] == ["proj-b"]

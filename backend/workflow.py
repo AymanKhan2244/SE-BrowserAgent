@@ -621,17 +621,28 @@ async def get_metrics(request: Request):
     await verify_api_key(request)
     return metrics.to_dict()
 
+def _check_project_owner(project_id: str, user) -> Optional[Dict[str, Any]]:
+    """Return DB project record if accessible, or raise 403 if owned by another user."""
+    proj_record = db.get_project(project_id)
+    if proj_record and proj_record.get("user_id") and user:
+        if proj_record["user_id"] != user.user_id and "admin" not in (user.roles or []):
+            raise HTTPException(status_code=403, detail="You do not own this project")
+    return proj_record
+
 @app.get("/api/forge/projects")
 async def list_projects(request: Request):
-    """List all synthesized projects from database and sync any disk projects."""
+    """List synthesized projects for the authenticated user (or all in open mode)."""
     user = auth.try_get_user(request)
     db_projects = db.list_projects(user_id=user.user_id if user else None)
     known_ids = {p["id"] for p in db_projects}
     known_slugs = {p.get("slug") for p in db_projects}
 
-    if OUTPUT_BASE.exists():
+    # Only sync untracked disk projects in unauthenticated/open mode, and never overwrite another user's project
+    if not user and OUTPUT_BASE.exists():
         for d in sorted(OUTPUT_BASE.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
             if d.is_dir() and d.name not in known_ids and d.name not in known_slugs:
+                if db.get_project(d.name):
+                    continue
                 disk_files = []
                 for f in sorted(d.rglob("*")):
                     if f.is_file() and not f.name.endswith(".zip") and ".git" not in str(f) and "node_modules" not in str(f):
@@ -659,6 +670,7 @@ async def delete_project_endpoint(project_id: str, request: Request):
     """Delete a project/task from database, session store, and disk."""
     user = await verify_api_key(request)
     auth.require_session_owner(project_id, user)
+    proj_record = _check_project_owner(project_id, user)
 
     instance = registry.get(project_id)
     if instance and instance.is_alive:
@@ -668,7 +680,6 @@ async def delete_project_endpoint(project_id: str, request: Request):
             pass
     registry.pop(project_id, None)
 
-    proj_record = db.get_project(project_id)
     sessions.pop(project_id, None)
     try:
         session_manager.delete_session(project_id)
@@ -972,8 +983,10 @@ async def forge_stream(
 # ── File and Artifact Retrieval ───────────────────────────────────────────────
 
 @app.get("/api/forge/{session_id}/files")
-async def get_files(session_id: str):
-    """Retrieve generated file content with path containment checks."""
+async def get_files(session_id: str, request: Request):
+    """Retrieve generated file content with path containment and ownership checks."""
+    user = auth.try_get_user(request)
+    _check_project_owner(session_id, user)
     session = sessions.get(session_id)
     if session and "files" in session and session["files"]:
         return {
@@ -1012,8 +1025,10 @@ async def get_files(session_id: str):
     return JSONResponse({"error": "Session not found"}, status_code=404)
 
 @app.get("/api/forge/{session_id}/download")
-async def download_zip(session_id: str):
+async def download_zip(session_id: str, request: Request):
     """Securely download project zip archive."""
+    user = auth.try_get_user(request)
+    _check_project_owner(session_id, user)
     session = sessions.get(session_id)
     zip_path = None
     project_name = session_id

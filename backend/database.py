@@ -342,9 +342,7 @@ class DatabaseManager:
         with self.SessionLocal() as db:
             q = db.query(ProjectModel)
             if user_id:
-                q = q.filter(
-                    (ProjectModel.user_id == user_id) | (ProjectModel.user_id.is_(None))
-                )
+                q = q.filter(ProjectModel.user_id == user_id)
             rows = q.order_by(desc(ProjectModel.updated_at)).all()
             return [self._project_to_dict(r) for r in rows]
 
