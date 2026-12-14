@@ -65,11 +65,19 @@ if debugger_key:
 
 
 
-llm_planner = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=4096, api_key=planner_key)
-llm_architect = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=4096, api_key=architect_key)
-llm_coder = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.15, max_completion_tokens=8192, api_key=coder_key)
-llm_debugger = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.1, max_completion_tokens=8192, api_key=debugger_key)
-llm_fallback = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=8192, api_key=default_key)
+llm_planner = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=8192, api_key=planner_key)
+llm_architect = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=8192, api_key=architect_key)
+llm_coder = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.15, max_completion_tokens=16384, api_key=coder_key)
+llm_debugger = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.1, max_completion_tokens=16384, api_key=debugger_key)
+llm_fallback = ChatNVIDIA(model="nvidia/nemotron-3.5-super-vl-120b-a12b", temperature=0.2, max_completion_tokens=16384, api_key=default_key)
+
+# Optional secondary fallback via Groq when NVIDIA keys are rate-limited/unavailable
+_groq_key = (os.getenv("GROQ_API_KEY") or os.getenv("GROQ_API_KEY1") or "").strip()
+llm_groq_fallback = (
+    ChatGroq(model=os.getenv("FALLBACK_MODEL", "llama-3.3-70b-versatile"), temperature=0.15, max_tokens=8192, api_key=_groq_key)
+    if _groq_key
+    else None
+)
 # ── LLM setup ──────────────────────────────────────────────────────────────────
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
@@ -159,6 +167,52 @@ def _extract_json_object(raw_text: str) -> str:
     return text
 
 
+def _is_transient_llm_error(exc: Exception) -> bool:
+    """Return True if an LLM error is likely transient (rate limit, timeout, 5xx, network)."""
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in ("429", "rate_limit", "rate limit", "timeout", "timed out", "502", "503", "504", "500", "connection", "reset")
+    )
+
+
+def _retry_delay_from_error(exc: Exception, attempt: int) -> float:
+    """Compute backoff delay in seconds, honoring server retry hints when present."""
+    import random as _rand
+    wait_match = _re.search(r"try again in (\d+\.?\d*)", str(exc))
+    if wait_match:
+        return min(float(wait_match.group(1)) + 1.0, 30.0)
+    base = 3.0 * (2 ** attempt)
+    return min(base + _rand.uniform(0.2, 1.2), 25.0)
+
+
+def _invoke_with_fallback(primary_llm: Any, messages_or_inputs: Any, prompt_template: Optional[ChatPromptTemplate] = None, max_attempts: int = 4) -> Any:
+    """Invoke an LLM with exponential backoff on transient errors and automatic fallback."""
+    candidates = [primary_llm, llm_fallback]
+    if llm_groq_fallback is not None:
+        candidates.append(llm_groq_fallback)
+
+    last_exc: Optional[Exception] = None
+    for attempt in range(max_attempts):
+        active_llm = candidates[min(attempt, len(candidates) - 1)]
+        try:
+            if prompt_template is not None:
+                return (prompt_template | active_llm).invoke(messages_or_inputs)
+            return active_llm.invoke(messages_or_inputs)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_attempts - 1 and _is_transient_llm_error(exc):
+                delay = _retry_delay_from_error(exc, attempt)
+                logger.warning(f"     [LLM RETRY {attempt + 1}/{max_attempts}] transient error, backing off {delay:.1f}s: {str(exc)[:160]}")
+                _time.sleep(delay)
+                continue
+            if attempt < max_attempts - 1:
+                logger.warning(f"     [LLM FALLBACK {attempt + 1}/{max_attempts}] switching provider/model: {str(exc)[:160]}")
+                continue
+    # pyrefly: ignore[bad-raise]
+    raise last_exc
+
+
 def _invoke_structured(prompt_template: ChatPromptTemplate, llm: Any, schema_cls: Any, inputs: Dict[str, Any]) -> Any:
     """
     Invoke an LLM and parse a strict Pydantic model without relying on provider-specific
@@ -176,18 +230,18 @@ def _invoke_structured(prompt_template: ChatPromptTemplate, llm: Any, schema_cls
     )
 
     last_exc = None
-    for attempt in range(3):
+    candidates = [llm, llm_fallback] + ([llm_groq_fallback] if llm_groq_fallback else [])
+    for attempt in range(4):
+        active_llm = candidates[min(attempt, len(candidates) - 1)]
         try:
-            resp = llm.invoke(messages)
+            resp = active_llm.invoke(messages)
             raw = resp.content if hasattr(resp, "content") else str(resp)
             json_str = _extract_json_object(raw)
             return schema_cls.model_validate_json(json_str)
         except Exception as exc:
             last_exc = exc
-            exc_str = str(exc)
-            if "429" in exc_str or "rate_limit" in exc_str.lower():
-                import time as _t
-                _t.sleep(3.0 * (attempt + 1))
+            if attempt < 3 and _is_transient_llm_error(exc):
+                _time.sleep(_retry_delay_from_error(exc, attempt))
                 continue
             logger.warning(f"Structured output parse attempt {attempt + 1} failed: {exc}")
     # pyrefly: ignore[bad-raise]
@@ -206,7 +260,7 @@ RULES:
 - Carefully analyze the user's request to determine the required tech stack.
 - If the user specifies a tech stack, strictly adhere to it.
 - If the user DOES NOT explicitly request a database, DO NOT include a database in the architecture (use simple in-memory data structures or mock data instead).
-- Keep the project minimal but fully runnable.
+- Match the scope and depth to the complexity of the user's request: for complex or multi-feature systems, plan complete modular components, APIs, state management, and UI views; keep everything cleanly runnable.
 
 User request:
 {query}
@@ -363,8 +417,62 @@ def _sort_files_by_dependencies(files: List[FileSpec]) -> List[FileSpec]:
     return code_files + meta_files
 
 
+def _group_specs_into_waves(files: List[FileSpec]) -> List[List[FileSpec]]:
+    """
+    Group files into topological waves so independent files in the same wave can
+    be generated in parallel while still respecting dependency order.
+    """
+    ordered = _sort_files_by_dependencies(files)
+    dep_names = {"requirements.txt", "package.json", "setup.py", "pyproject.toml", "README.md"}
+    code_files = [f for f in ordered if Path(f.path).name not in dep_names]
+    meta_files = [f for f in ordered if Path(f.path).name in dep_names]
+
+    waves: List[List[FileSpec]] = []
+    completed: set = set()
+    remaining = list(code_files)
+
+    while remaining:
+        wave = [
+            f for f in remaining
+            if all((dep in completed or dep not in {r.path for r in code_files}) for dep in f.imports_from)
+        ]
+        if not wave:
+            # Cycle fallback: emit next single file to guarantee progress
+            wave = [remaining[0]]
+        waves.append(wave)
+        for f in wave:
+            completed.add(f.path)
+            remaining.remove(f)
+
+    if meta_files:
+        waves.append(meta_files)
+    return waves
+
+
+def _build_budgeted_context(
+    items: List[tuple],
+    max_total_chars: int = 16000,
+    per_file_limit: int = 3000,
+) -> str:
+    """Assemble cross-file context within a strict character budget to prevent prompt overflow."""
+    parts: List[str] = []
+    used = 0
+    for path, content in items:
+        if used >= max_total_chars:
+            break
+        remaining_budget = max_total_chars - used
+        limit = min(per_file_limit, remaining_budget)
+        if limit < 200:
+            break
+        snippet = content if len(content) <= limit else (content[:limit] + "\n# ... (truncated for length)")
+        block = f"--- {path} ---\n{snippet}"
+        parts.append(block)
+        used += len(block)
+    return "\n\n".join(parts)
+
+
 def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[GeneratedFile]:
-    logger.info(f"[3/4] Coding Agent generating {len(manifest.files)} files in dependency order...")
+    logger.info(f"[3/4] Coding Agent generating {len(manifest.files)} files in dependency waves...")
     features_txt = (
         "\n".join(f"  - {f}" for f in plan.features)
         if plan.features
@@ -380,37 +488,12 @@ def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[Generat
         else str(plan.tech_stack)
     )
 
-    # Sort files topologically so foundational files are generated first
-    ordered_specs = _sort_files_by_dependencies(manifest.files)
-
+    waves = _group_specs_into_waves(manifest.files)
     generated_map: Dict[str, GeneratedFile] = {}
-    for i, file_spec in enumerate(ordered_specs, 1):
-        logger.info(f"     [{i:02d}/{len(ordered_specs):02d}] Generating {file_spec.path} ...")
+    total_files = len(manifest.files)
+    completed_count = 0
 
-        # Build ground-truth context from previously generated files
-        context_parts = []
-        is_manifest_file = Path(file_spec.path).name in {"requirements.txt", "package.json", "pyproject.toml"}
-        for path, gf in generated_map.items():
-            is_direct_dep = (path in file_spec.imports_from) or any(
-                d in path for d in file_spec.imports_from
-            )
-            is_core_module = any(
-                k in path.lower()
-                for k in ["model", "schema", "config", "util", "types", "route", "main", "app", "index"]
-            )
-            if is_direct_dep or is_core_module or is_manifest_file:
-                limit = 1200 if is_manifest_file else 3500
-                preview = gf.content
-                if len(preview) > limit:
-                    preview = preview[:limit] + "\n# ... (truncated for length)"
-                context_parts.append(f"--- {gf.path} ---\n{preview}")
-
-        context_files = (
-            "\n\n".join(context_parts)
-            if context_parts
-            else "(No prior dependencies generated yet.)"
-        )
-
+    def _generate_one(file_spec: FileSpec, context_files: str) -> GeneratedFile:
         inputs = {
             "project_name": manifest.project_name,
             "project_description": plan.description,
@@ -424,34 +507,46 @@ def coding_agent(manifest: ProjectManifest, plan: PlannerOutput) -> List[Generat
             "responsibility": file_spec.responsibility,
             "imports_from": ", ".join(file_spec.imports_from) or "none",
         }
+        try:
+            response = _invoke_with_fallback(llm_coder, inputs, prompt_template=CODING_PROMPT, max_attempts=4)
+            raw_text = (response.content or "").strip()
+            content = _strip_markdown_fences(raw_text)
+        except Exception as exc:
+            logger.error(f"     Failed to generate {file_spec.path}: {exc}")
+            content = f"# Generation failed: {exc}\n"
+        return GeneratedFile(path=file_spec.path, content=content)
 
-        content = ""
-        max_attempts = 3
-        for attempt in range(max_attempts):
-            try:
-                active_llm = llm_coder if attempt < max_attempts - 1 else llm_fallback
-                response = (CODING_PROMPT | active_llm).invoke(inputs)
-                raw_text = (response.content or "").strip()
-                content = _strip_markdown_fences(raw_text)
-                if content:
-                    break
-            except Exception as exc:
-                exc_str = str(exc)
-                if "429" in exc_str or "rate_limit" in exc_str.lower():
-                    wait_match = _re.search(r"try again in (\d+\.?\d*)", exc_str)
-                    wait_time = float(wait_match.group(1)) + 1.0 if wait_match else (4.0 * (attempt + 1))
-                    logger.warning(f"     [RATE LIMITED] {file_spec.path} — waiting {wait_time:.1f}s")
-                    _time.sleep(wait_time)
-                    continue
-                logger.warning(
-                    f"     [{i:02d}/{len(ordered_specs):02d}] Attempt {attempt + 1} failed for {file_spec.path}: {exc}"
-                )
-                if attempt == max_attempts - 1:
-                    content = f"# Generation failed: {exc}\n"
+    for wave_idx, wave in enumerate(waves, 1):
+        logger.info(f"     [Wave {wave_idx}/{len(waves)}] Generating {len(wave)} file(s)...")
+        wave_tasks = []
+        for file_spec in wave:
+            is_manifest_file = Path(file_spec.path).name in {"requirements.txt", "package.json", "pyproject.toml"}
+            prioritized = []
+            for path, gf in generated_map.items():
+                is_direct_dep = (path in file_spec.imports_from) or any(d in path for d in file_spec.imports_from)
+                is_core = any(k in path.lower() for k in ["model", "schema", "config", "util", "types", "route", "main", "app", "index"])
+                if is_direct_dep:
+                    prioritized.insert(0, (path, gf.content))
+                elif is_core or is_manifest_file:
+                    prioritized.append((path, gf.content))
+            context_files = _build_budgeted_context(
+                prioritized,
+                max_total_chars=16000,
+                per_file_limit=1200 if is_manifest_file else 3200,
+            ) or "(No prior dependencies generated yet.)"
+            wave_tasks.append((file_spec, context_files))
 
-        gf = GeneratedFile(path=file_spec.path, content=content)
-        generated_map[file_spec.path] = gf
-        logger.info(f"     [{i:02d}/{len(ordered_specs):02d}] {file_spec.path} OK ({len(content)} bytes)")
+        workers = min(4, len(wave_tasks))
+        if workers <= 1:
+            results = [_generate_one(spec, ctx) for spec, ctx in wave_tasks]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(lambda pair: _generate_one(pair[0], pair[1]), wave_tasks))
+
+        for gf in results:
+            completed_count += 1
+            generated_map[gf.path] = gf
+            logger.info(f"     [{completed_count:02d}/{total_files:02d}] {gf.path} OK ({len(gf.content)} bytes)")
 
     # Preserve original manifest order
     return [
@@ -599,61 +694,43 @@ def debugger_agent(generated_files: List[GeneratedFile], errors: str = None) -> 
         )
 
     def _build_cross_file_context(current_path: str) -> str:
-        """Build a summary of all other files for cross-file consistency checking."""
-        context_parts = []
-        for gf in generated_files:
-            if gf.path == current_path:
-                continue
-            # For code files, include the full content (truncated if very large)
-            file_content = gf.content
-            if len(file_content) > 2000:
-                file_content = file_content[:2000] + "\n... (truncated)"
-            context_parts.append(f"--- {gf.path} ---\n{file_content}")
-        return "\n\n".join(context_parts) if context_parts else "(No other files in the project)"
+        """Build a budgeted summary of other files for cross-file consistency checking."""
+        items = [(gf.path, gf.content) for gf in generated_files if gf.path != current_path]
+        return _build_budgeted_context(items, max_total_chars=16000, per_file_limit=2000) or "(No other files in the project)"
 
-    def debug_file_with_retry(gf: GeneratedFile, max_retries: int = 3) -> GeneratedFile:
-        """Debug a single file with retry logic for rate limit errors."""
+    def debug_file_with_retry(gf: GeneratedFile) -> GeneratedFile:
+        """Debug a single file with transient retry/backoff and automatic fallback."""
         cross_context = _build_cross_file_context(gf.path)
+        logger.info(f"     [>] Debugging {gf.path} ...")
+        try:
+            response = _invoke_with_fallback(
+                llm_debugger,
+                {
+                    "project_structure": project_structure,
+                    "cross_file_context": cross_context,
+                    "file_path": gf.path,
+                    "code": gf.content,
+                    "error_section": error_section,
+                },
+                prompt_template=DEBUGGER_PROMPT,
+                max_attempts=4,
+            )
+            content = _strip_markdown_fences((response.content or "").strip())
+            if not content:
+                return gf
+            logger.info(f"     [OK] {gf.path}")
+            return GeneratedFile(path=gf.path, content=content)
+        except Exception as exc:
+            logger.error(f"     [FAILED] {gf.path} (keeping original — {exc})")
+            return gf
 
-        for attempt in range(max_retries):
-            logger.info(f"     [>] Debugging {gf.path} ...")
-            try:
-                response = chain.invoke(
-                    {
-                        "project_structure": project_structure,
-                        "cross_file_context": cross_context,
-                        "file_path": gf.path,
-                        "code": gf.content,
-                        "error_section": error_section,
-                    }
-                )
-                content = _strip_markdown_fences(response.content.strip())
-                logger.info(f"     [OK] {gf.path}")
-                return GeneratedFile(path=gf.path, content=content)
-
-            except Exception as exc:
-                exc_str = str(exc)
-                # Handle rate limit errors with backoff
-                if "429" in exc_str or "rate_limit" in exc_str.lower():
-                    # Try to extract the retry delay from the error message
-                    wait_match = _re.search(r'try again in (\d+\.?\d*)', exc_str)
-                    wait_time = float(wait_match.group(1)) + 1.0 if wait_match else (5.0 * (attempt + 1))
-                    logger.warning(f"     [RATE LIMITED] {gf.path} — waiting {wait_time:.1f}s (attempt {attempt + 1}/{max_retries})")
-                    _time.sleep(wait_time)
-                    continue
-                else:
-                    logger.error(f"     [FAILED] {gf.path} (keeping original — {exc})")
-                    return gf
-
-        logger.error(f"     [FAILED] {gf.path} (max retries exhausted)")
-        return gf
-
-    # Process files sequentially to avoid rate limits
-    # (Groq's free tier has very low TPM limits)
-    fixed_files = []
-    for gf in files_to_debug:
-        fixed = debug_file_with_retry(gf)
-        fixed_files.append(fixed)
+    # Run files in bounded parallel pool for heavy multi-file projects
+    workers = min(4, len(files_to_debug))
+    if workers <= 1:
+        fixed_files = [debug_file_with_retry(gf) for gf in files_to_debug]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            fixed_files = list(pool.map(debug_file_with_retry, files_to_debug))
 
     debug_map = {gf.path: gf for gf in fixed_files}
     result = []
@@ -738,19 +815,19 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
             stderr_logs.append(f"\n===== JSON check: {jf.relative_to(root)} =====\nInvalid JSON: {exc}")
             final_exit_code = -1
 
-    # --- Syntax-check JS files if node is available ---
+    # --- Syntax-check JS files if node is available (batched to avoid per-file overhead) ---
     js_files = [p for p in root.rglob("*.js") if "node_modules" not in str(p)]
     if js_files:
         import shutil as _shutil
         if _shutil.which("node"):
-            for jsf in js_files[:20]:
-                commands.append(f'node --check "{jsf.relative_to(root)}"')
+            checks = " && ".join(f'node --check "{jsf.relative_to(root)}"' for jsf in js_files[:30])
+            commands.append(checks)
 
     for command in commands:
         logger.info(f"     $ {command}")
         try:
             from backend.sandbox import run_in_sandbox, SandboxConfig
-            res = run_in_sandbox(str(root), command, SandboxConfig(timeout=120))
+            res = run_in_sandbox(str(root), command, SandboxConfig(timeout=300))
             stdout_logs.append(f"\n===== {command} =====\n{res['stdout']}")
             stderr_logs.append(f"\n===== {command} =====\n{res['stderr']}")
             if not res["success"]:

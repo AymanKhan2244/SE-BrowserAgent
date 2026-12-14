@@ -6,6 +6,13 @@ Server-Sent Events (SSE) streaming, sandboxed execution guards, and
 reverse-proxy app preview capabilities.
 """
 
+import sys as _sys
+from pathlib import Path as _Path
+
+_ROOT_DIR = str(_Path(__file__).resolve().parent.parent)
+if _ROOT_DIR not in _sys.path:
+    _sys.path.insert(0, _ROOT_DIR)
+
 from langgraph.graph import StateGraph, END, START
 from backend.pipeline import (
     planner_agent,

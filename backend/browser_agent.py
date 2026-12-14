@@ -215,7 +215,7 @@ def browser_agent(
         }
 
     logger.info('     Waiting for server to be ready...')
-    ready = _wait_for_server(host, port, app_process=app_process, timeout=15)
+    ready = _wait_for_server(host, port, app_process=app_process, timeout=30)
     if not ready:
         poll_code = app_process.poll()
         stderr_output = ""
@@ -226,7 +226,7 @@ def browser_agent(
             pass
         app_process.kill()
 
-        error_msg = f"Server exited prematurely with code {poll_code}: {stderr_output[:300]}" if poll_code is not None else "Server did not start within 15 seconds."
+        error_msg = f"Server exited prematurely with code {poll_code}: {stderr_output[:300]}" if poll_code is not None else "Server did not start within 30 seconds."
         logger.warning(f'     Server wait failed: {error_msg}')
         return {
             'success': False,
@@ -265,7 +265,7 @@ def browser_agent(
             )
 
             try:
-                response = page.goto(url, wait_until='networkidle', timeout=15000)
+                response = page.goto(url, wait_until='networkidle', timeout=30000)
                 status_code = response.status if response else None
                 if status_code and status_code >= 500:
                     errors.append(f'HTTP {status_code} returned by the server.')
