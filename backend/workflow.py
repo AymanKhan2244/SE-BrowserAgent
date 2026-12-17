@@ -88,12 +88,25 @@ else:
     )
 logger = logging.getLogger("forgeai")
 
-# Rate limiting (optional via slowapi)
+# Initialize state backend (Redis when available, in-memory fallback)
+state_backend = create_backend(settings.redis_url)
+session_manager = SessionManager(state_backend)
+
+# Rate limiting (Redis-backed when connected, in-memory fallback)
 try:
     from slowapi import Limiter, _rate_limit_exceeded_handler
     from slowapi.util import get_remote_address
     from slowapi.errors import RateLimitExceeded
-    limiter = Limiter(key_func=get_remote_address, default_limits=[settings.rate_limit_default])
+    _limiter_storage = (
+        settings.redis_url
+        if state_backend.health_check().get("backend") == "redis"
+        else "memory://"
+    )
+    limiter = Limiter(
+        key_func=get_remote_address,
+        default_limits=[settings.rate_limit_default],
+        storage_uri=_limiter_storage,
+    )
     HAS_SLOWAPI = True
 except ImportError:
     limiter = None
@@ -126,9 +139,7 @@ auth = AuthMiddleware(
 db = DatabaseManager(settings.database_url)
 db.init_db()
 
-# Initialize state backend
-state_backend = create_backend(settings.redis_url)
-session_manager = SessionManager(state_backend)
+# State backend already initialized above for rate limiting & session caching
 
 # Initialize LLM provider manager
 llm_manager = setup_providers(
@@ -638,6 +649,7 @@ async def delete_project_endpoint(project_id: str, request: Request):
     sessions.pop(project_id, None)
     try:
         session_manager.delete_session(project_id)
+        state_backend.delete(f"files:{project_id}")
     except Exception:
         pass
 
@@ -939,10 +951,14 @@ async def forge_stream(
 
 @app.get("/api/forge/{session_id}/files")
 async def get_files(session_id: str):
-    """Retrieve generated file content with path containment checks."""
+    """Retrieve generated file content with Redis caching and path containment checks."""
+    cached = state_backend.get(f"files:{session_id}")
+    if cached and "files" in cached:
+        return cached
+
     session = sessions.get(session_id)
     if session and "files" in session and session["files"]:
-        return {
+        payload = {
             "files": [
                 {
                     "path": gf.path if hasattr(gf, "path") else gf["path"],
@@ -951,10 +967,14 @@ async def get_files(session_id: str):
                 for gf in session["files"]
             ]
         }
+        state_backend.set(f"files:{session_id}", payload, ttl=3600)
+        return payload
 
     db_files = db.get_project_files(session_id)
     if db_files:
-        return {"files": db_files}
+        payload = {"files": db_files}
+        state_backend.set(f"files:{session_id}", payload, ttl=3600)
+        return payload
 
     target_dir = (OUTPUT_BASE / session_id).resolve()
     if not is_safe_path(OUTPUT_BASE, target_dir) or not target_dir.exists():
