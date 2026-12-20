@@ -114,6 +114,8 @@ function WorkspaceCanvas() {
   const lastCompletedAgentRef = useRef<AgentId | null>(null);
   const activeAgentRef = useRef<AgentId | null>(null);
   const transferTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasAutoStartedRef = useRef<boolean>(false);
+  const loadedSessionRef = useRef<string | null>(null);
 
   // Canvas Viewport State (Zoom & Pan)
   const [zoom, setZoom] = useState(70);
@@ -221,9 +223,13 @@ function WorkspaceCanvas() {
     }
   }, []);
 
-  // Load existing session if session_id is provided in URL
+  // Load existing session once if session_id is provided in URL
   useEffect(() => {
-    if (sessionIdParam && !isRunning) {
+    if (sessionIdParam && !isRunning && loadedSessionRef.current !== sessionIdParam) {
+      loadedSessionRef.current = sessionIdParam;
+      if (typeof window !== "undefined") {
+        localStorage.setItem("forgeai_session_id", sessionIdParam);
+      }
       fetchExistingSession(sessionIdParam);
     }
   }, [sessionIdParam, isRunning, fetchExistingSession]);
@@ -288,7 +294,7 @@ function WorkspaceCanvas() {
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
       }
-      const eventSource = new EventSource(sseUrl);
+      const eventSource = new EventSource(sseUrl, { withCredentials: true });
       eventSourceRef.current = eventSource;
 
       eventSource.onmessage = (event) => {
@@ -297,6 +303,10 @@ function WorkspaceCanvas() {
 
           if (payload.type === "session") {
             setSessionId(payload.session_id);
+            loadedSessionRef.current = payload.session_id;
+            if (typeof window !== "undefined") {
+              localStorage.setItem("forgeai_session_id", payload.session_id);
+            }
             pushEvent("system", `Session ${payload.session_id} initialized`);
           } else if (payload.type === "agent_start") {
             const agentKey = payload.agent as AgentId;
@@ -491,7 +501,9 @@ function WorkspaceCanvas() {
 
       eventSource.onerror = () => {
         setIsRunning(false);
+        setHasError(true);
         setActiveTransfer(null);
+        setCurrentStepText("Connection interrupted — retry manually to reconnect");
         if (timerRef.current) clearInterval(timerRef.current);
         eventSource.close();
       };
@@ -505,9 +517,16 @@ function WorkspaceCanvas() {
     ]
   );
 
-  // Auto-start if query is present and session not started
+  // Auto-start once if query is present and session not started (avoids infinite retry loops)
   useEffect(() => {
-    if (queryParam && !isRunning && !sessionId && files.length === 0) {
+    if (
+      queryParam &&
+      !hasAutoStartedRef.current &&
+      !isRunning &&
+      !sessionId &&
+      files.length === 0
+    ) {
+      hasAutoStartedRef.current = true;
       startPipeline(queryParam);
     }
   }, [queryParam, isRunning, sessionId, files.length, startPipeline]);

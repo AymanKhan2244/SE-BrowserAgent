@@ -27,7 +27,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
     }
 
     let cancelled = false;
-    setStatus("checking");
+    setStatus((prev) => (prev === "authenticated" ? prev : "checking"));
 
     const token =
       typeof window !== "undefined" ? localStorage.getItem("forgeai_token") : null;

@@ -70,11 +70,15 @@ def _find_chromium_executable() -> Optional[str]:
     import os
     import glob
 
-    candidates = [
+    candidates = []
+    custom_pw = os.getenv("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if custom_pw:
+        candidates.append(custom_pw)
+    candidates.extend([
         os.path.expandvars(r"%LOCALAPPDATA%\ms-playwright"),
         os.path.expanduser("~/.cache/ms-playwright"),
         os.path.expanduser("~/Library/Caches/ms-playwright"),
-    ]
+    ])
 
     for base in candidates:
         if not os.path.isdir(base):
@@ -192,16 +196,17 @@ def browser_agent(
     logger.info(f'     App URL      : {url}')
     logger.info(f'     Run command  : {adjusted_run_command}')
 
-    proc_env = {**os.environ, "PORT": str(port)}
+    from backend.sandbox import _sanitized_env
+    proc_env = {**_sanitized_env(), "PORT": str(port)}
     try:
         app_process = subprocess.Popen(
             adjusted_run_command,
             cwd=str(root),
             env=proc_env,
             shell=True,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            start_new_session=True,
+            start_new_session=(os.name != "nt"),
         )
     except Exception as exc:
         logger.error(f'     ERROR: Could not start the app: {exc}')
@@ -267,7 +272,7 @@ def browser_agent(
             try:
                 response = page.goto(url, wait_until='networkidle', timeout=30000)
                 status_code = response.status if response else None
-                if status_code and status_code >= 500:
+                if status_code and status_code >= 400:
                     errors.append(f'HTTP {status_code} returned by the server.')
             except Exception as nav_exc:
                 errors.append(f'Navigation failed: {nav_exc}')
@@ -302,10 +307,20 @@ def browser_agent(
     except Exception as exc:
         errors.append(f'Playwright error: {exc}')
     finally:
-        try:
-            os.killpg(os.getpgid(app_process.pid), signal.SIGKILL)
-        except Exception:
-            app_process.kill()
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(app_process.pid)],
+                    capture_output=True,
+                    timeout=5,
+                )
+            except Exception:
+                app_process.kill()
+        else:
+            try:
+                os.killpg(os.getpgid(app_process.pid), signal.SIGKILL)
+            except Exception:
+                app_process.kill()
         try:
             app_process.wait(timeout=5)
         except Exception:

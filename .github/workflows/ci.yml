@@ -71,7 +71,10 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Lint
-        run: npm run lint || true
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
 
   docker-build:
     runs-on: ubuntu-latest

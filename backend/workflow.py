@@ -22,6 +22,7 @@ from backend.pipeline import (
     terminal_agent,
     save_project,
     validate_project,
+    _sanitize_slug,
     PlannerOutput,
     ProjectManifest,
     GeneratedFile,
@@ -31,7 +32,6 @@ from typing import List, Dict, Any, Optional
 from typing_extensions import TypedDict
 from pathlib import Path
 import os
-import sys
 import json
 import uuid
 import asyncio
@@ -43,9 +43,10 @@ import shutil
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
 
+import httpx
 from pydantic import BaseModel
-from fastapi import FastAPI, Query, Request, HTTPException, Depends
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse
+from fastapi import FastAPI, Query, Request, HTTPException
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import StreamingResponse
@@ -59,8 +60,8 @@ from backend.config import settings
 from backend.auth import (
     AuthMiddleware,
     OIDCClient,
-    User,
     create_token,
+    revoke_token,
     hash_password,
     verify_password,
     session_ownership,
@@ -68,7 +69,7 @@ from backend.auth import (
 )
 from backend.database import DatabaseManager
 from backend.state import create_backend, SessionManager
-from backend.sandbox import is_ssrf_safe, SandboxConfig
+from backend.sandbox import _sanitized_env
 from backend.observability import setup_logging, metrics
 from backend.llm_provider import setup_providers
 
@@ -246,16 +247,18 @@ def debugger_node(state: PipelineState):
     }
 
 def save_project_node(state: PipelineState):
-    """Save the generated/fixed code files to disk."""
-    plan = state.get("plan")
-    if plan and hasattr(plan, "project_name") and plan.project_name:
-        project_slug = plan.project_name.strip().lower().replace(" ", "-")
-        output_dir = str(Path("generated_projects") / project_slug)
+    """Save the generated/fixed code files to disk in a collision-free directory."""
+    existing_output = state.get("output_dir")
+    if existing_output:
+        output_dir = existing_output
     else:
-        output_dir = state.get("output_dir", "generated_project")
+        plan = state.get("plan")
+        raw_name = plan.project_name if plan and hasattr(plan, "project_name") else "project"
+        project_slug = _sanitize_slug(raw_name, "project")
+        output_dir = str(OUTPUT_BASE / project_slug)
 
     root = save_project(state["generated_files"], state["manifest"], root=output_dir)
-    return {"project_root": str(root), "output_dir": output_dir}
+    return {"project_root": str(root), "output_dir": str(root)}
 
 def terminal_node(state: PipelineState):
     """Install dependencies and perform compilation check."""
@@ -616,8 +619,16 @@ async def google_auth_callback(request: Request, code: str = Query(...), state: 
     return _issue_oidc_redirect_response(user_record)
 
 @app.post("/api/auth/logout")
-async def auth_logout():
-    """Clear session cookie."""
+async def auth_logout(request: Request):
+    """Revoke current session token and clear session cookie."""
+    token = ""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+    if not token:
+        token = (request.cookies.get(SESSION_COOKIE_NAME, "") or "").strip()
+    if token:
+        revoke_token(token, secret=auth.get_token_secret(), algorithm=settings.jwt_algorithm)
     response = JSONResponse({"status": "logged_out"})
     response.delete_cookie(SESSION_COOKIE_NAME)
     return response
@@ -959,9 +970,13 @@ async def forge_stream(
 
         except Exception as exc:
             tb = traceback.format_exc()
+            metrics.pipeline_errors.inc()
             logger.error(f"Pipeline error: {exc}\n{tb}")
             emit_log(f"\n[ERROR] Pipeline failed: {exc}", "error")
-            emit({"type": "error", "message": str(exc), "traceback": tb})
+            event_payload = {"type": "error", "message": str(exc)}
+            if settings.debug:
+                event_payload["traceback"] = tb
+            emit(event_payload)
         finally:
             emit(None)
 
@@ -989,12 +1004,51 @@ async def forge_stream(
 
 # ── File and Artifact Retrieval ───────────────────────────────────────────────
 
+def _resolve_session_dir(session_id: str) -> Optional[Path]:
+    """Resolve an exact session/project directory inside OUTPUT_BASE (no substring matching)."""
+    proj = db.get_project(session_id)
+    candidates: List[Path] = []
+    if proj and proj.get("path"):
+        candidates.append(Path(proj["path"]))
+    if proj and proj.get("slug"):
+        candidates.append(OUTPUT_BASE / proj["slug"])
+    candidates.append(OUTPUT_BASE / session_id)
+    for cand in candidates:
+        resolved = cand.resolve()
+        if is_safe_path(OUTPUT_BASE, resolved) and resolved.exists() and resolved.is_dir():
+            return resolved
+    return None
+
+
+def _get_session_data(session_id: str) -> Optional[Dict[str, Any]]:
+    """Fetch session data from in-memory cache or state_backend (session_manager)."""
+    data = sessions.get(session_id)
+    if data:
+        return data
+    try:
+        persisted = session_manager.get_session(session_id)
+        if persisted:
+            return persisted
+    except Exception as exc:
+        logger.warning(f"State backend read failed for session '{session_id}': {exc}")
+    return None
+
+
+def _extract_attr(obj: Any, key: str, default: Any = None) -> Any:
+    """Safely read a field from either a Pydantic model or a plain dict."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
 @app.get("/api/forge/{session_id}/files")
 async def get_files(session_id: str, request: Request):
     """Retrieve generated file content with path containment and ownership checks."""
-    user = auth.try_get_user(request)
+    user = await verify_api_key(request)
     _check_project_owner(session_id, user)
-    session = sessions.get(session_id)
+    session = _get_session_data(session_id)
     if session and "files" in session and session["files"]:
         return {
             "files": [
@@ -1010,14 +1064,8 @@ async def get_files(session_id: str, request: Request):
     if db_files:
         return {"files": db_files}
 
-    target_dir = (OUTPUT_BASE / session_id).resolve()
-    if not is_safe_path(OUTPUT_BASE, target_dir) or not target_dir.exists():
-        for d in OUTPUT_BASE.iterdir():
-            if d.is_dir() and (session_id in d.name or d.name in session_id):
-                target_dir = d.resolve()
-                break
-
-    if target_dir.exists() and target_dir.is_dir() and is_safe_path(OUTPUT_BASE, target_dir):
+    target_dir = _resolve_session_dir(session_id)
+    if target_dir is not None:
         disk_files = []
         for f in sorted(target_dir.rglob("*")):
             if f.is_file() and not f.name.endswith(".zip") and ".git" not in str(f) and "node_modules" not in str(f):
@@ -1034,34 +1082,28 @@ async def get_files(session_id: str, request: Request):
 @app.get("/api/forge/{session_id}/download")
 async def download_zip(session_id: str, request: Request):
     """Securely download project zip archive."""
-    user = auth.try_get_user(request)
+    user = await verify_api_key(request)
     _check_project_owner(session_id, user)
-    session = sessions.get(session_id)
+    session = _get_session_data(session_id)
     zip_path = None
     project_name = session_id
 
     if session and session.get("output_dir"):
         zip_path = Path(session["output_dir"] + ".zip")
-        if session.get("plan") and hasattr(session["plan"], "project_name"):
-            project_name = session["plan"].project_name
+        plan_name = _extract_attr(session.get("plan"), "project_name")
+        if plan_name:
+            project_name = _sanitize_slug(str(plan_name), session_id)
 
     if not zip_path or not zip_path.exists():
-        direct_zip = OUTPUT_BASE / f"{session_id}.zip"
-        if direct_zip.exists():
-            zip_path = direct_zip
-        else:
-            for z in OUTPUT_BASE.glob("*.zip"):
-                if session_id in z.stem or z.stem in session_id:
-                    zip_path = z
-                    project_name = z.stem
-                    break
-
-    if not zip_path or not zip_path.exists():
-        target_dir = (OUTPUT_BASE / session_id).resolve()
-        if is_safe_path(OUTPUT_BASE, target_dir) and target_dir.exists() and target_dir.is_dir():
-            import shutil
-            shutil.make_archive(str(target_dir), "zip", str(target_dir))
-            zip_path = Path(str(target_dir) + ".zip")
+        proj_dir = _resolve_session_dir(session_id)
+        if proj_dir is not None:
+            candidate_zip = proj_dir.with_name(proj_dir.name + ".zip")
+            if candidate_zip.exists():
+                zip_path = candidate_zip
+            else:
+                shutil.make_archive(str(proj_dir), "zip", str(proj_dir))
+                zip_path = candidate_zip
+            project_name = proj_dir.name
 
     if not zip_path or not zip_path.exists() or not is_safe_path(OUTPUT_BASE, zip_path):
         return JSONResponse({"error": "ZIP not found"}, status_code=404)
@@ -1076,19 +1118,19 @@ async def download_zip(session_id: str, request: Request):
 
 async def get_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("", 0))
+        s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
 async def launch_app(session_id: str, project_root: str, run_command: str) -> AppInstance:
     port = await get_free_port()
-    env = os.environ.copy()
+    env = _sanitized_env()
     env["PORT"] = str(port)
 
     process = await asyncio.create_subprocess_shell(
         run_command,
         cwd=project_root,
         env=env,
-        stdout=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
 
@@ -1096,14 +1138,16 @@ async def launch_app(session_id: str, project_root: str, run_command: str) -> Ap
         session_id=session_id,
         port=port,
         process=process,
-        base_url=f"http://localhost:{port}",
+        base_url=f"http://127.0.0.1:{port}",
     )
     registry[session_id] = instance
     return instance
 
 @app.post("/api/forge/{session_id}/preview")
-async def launch_preview(session_id: str):
+async def launch_preview(session_id: str, request: Request):
     """Launch preview process or return existing running instance."""
+    user = await verify_api_key(request)
+    _check_project_owner(session_id, user)
     existing = registry.get(session_id)
     if existing and existing.is_alive:
         return {
@@ -1113,24 +1157,22 @@ async def launch_preview(session_id: str):
             "base_url": existing.base_url,
         }
 
-    session = sessions.get(session_id)
+    session = _get_session_data(session_id)
     output_dir = session.get("output_dir") if session else None
     manifest = session.get("manifest") if session else None
 
-    if not output_dir or not Path(output_dir).exists():
-        target_dir = OUTPUT_BASE / session_id
-        if not target_dir.exists():
-            for d in OUTPUT_BASE.iterdir():
-                if d.is_dir() and (session_id in d.name or d.name in session_id):
-                    target_dir = d
-                    break
-        if target_dir.exists():
-            output_dir = str(target_dir)
+    if not output_dir or not Path(output_dir).exists() or not is_safe_path(OUTPUT_BASE, Path(output_dir)):
+        resolved_dir = _resolve_session_dir(session_id)
+        output_dir = str(resolved_dir) if resolved_dir else None
 
     if not output_dir:
         return JSONResponse({"error": "No output directory found for session"}, status_code=400)
 
-    run_cmd = manifest.run_command if manifest else None
+    run_cmd = _extract_attr(manifest, "run_command")
+    if not run_cmd:
+        proj = db.get_project(session_id)
+        if proj and proj.get("run_command"):
+            run_cmd = proj["run_command"]
     if not run_cmd:
         if (Path(output_dir) / "package.json").exists():
             run_cmd = "npm start"
@@ -1158,13 +1200,15 @@ async def launch_preview(session_id: str):
     return {
         "status": "static_ready",
         "preview_url": f"/preview/{session_id}/",
-        "port": 8000,
-        "base_url": f"http://localhost:8000/preview/{session_id}/",
+        "port": settings.port,
+        "base_url": f"http://localhost:{settings.port}/preview/{session_id}/",
     }
 
 @app.post("/api/forge/{session_id}/preview/stop")
-async def stop_preview_endpoint(session_id: str):
+async def stop_preview_endpoint(session_id: str, request: Request):
     """Terminate running preview instance."""
+    user = await verify_api_key(request)
+    _check_project_owner(session_id, user)
     instance = registry.get(session_id)
     if instance and instance.is_alive:
         try:
@@ -1175,36 +1219,45 @@ async def stop_preview_endpoint(session_id: str):
             return JSONResponse({"error": str(e)}, status_code=500)
     return JSONResponse({"error": "No active preview for this session"}, status_code=404)
 
-@app.get("/preview/{session_id}/{path:path}")
-@app.get("/preview/{session_id}")
-async def serve_preview(session_id: str, path: str = ""):
-    """Reverse proxy to running preview process or serve static build."""
+@app.api_route("/preview/{session_id}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+@app.api_route("/preview/{session_id}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+async def serve_preview(session_id: str, request: Request, path: str = ""):
+    """Async, binary-safe reverse proxy to a registered local preview instance or static fallback."""
+    user = await verify_api_key(request)
+    _check_project_owner(session_id, user)
+
     instance = registry.get(session_id)
     if instance and instance.is_alive:
-        target_url = f"http://127.0.0.1:{instance.port}/{path}"
-        # Validate SSRF safety
-        if not is_ssrf_safe(target_url):
-            raise HTTPException(status_code=400, detail="Target URL failed security check")
-
-        import urllib.request
+        qs = f"?{request.url.query}" if request.url.query else ""
+        target_url = f"http://127.0.0.1:{instance.port}/{path}{qs}"
+        body = await request.body()
+        forward_headers = {
+            k: v for k, v in request.headers.items()
+            if k.lower() not in ("host", "content-length", "cookie", "authorization", "x-api-key")
+        }
         try:
-            req = urllib.request.Request(target_url)
-            with urllib.request.urlopen(req, timeout=4) as response:
-                content = response.read()
-                content_type = response.headers.get("content-type", "text/html")
-                return HTMLResponse(content=content.decode("utf-8", errors="replace"), media_type=content_type)
-        except Exception:
-            pass
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                proxied = await client.request(
+                    method=request.method,
+                    url=target_url,
+                    headers=forward_headers,
+                    content=body if body else None,
+                )
+            resp_headers = {}
+            for hk in ("content-type", "cache-control", "location"):
+                if hk in proxied.headers:
+                    resp_headers[hk] = proxied.headers[hk]
+            return Response(
+                content=proxied.content,
+                status_code=proxied.status_code,
+                headers=resp_headers,
+            )
+        except Exception as exc:
+            logger.debug(f"Preview proxy fallback for '{session_id}': {exc}")
 
-    # Static fallback from disk
-    target_dir = (OUTPUT_BASE / session_id).resolve()
-    if not is_safe_path(OUTPUT_BASE, target_dir) or not target_dir.exists():
-        for d in OUTPUT_BASE.iterdir():
-            if d.is_dir() and (session_id in d.name or d.name in session_id):
-                target_dir = d.resolve()
-                break
-
-    if target_dir.exists() and is_safe_path(OUTPUT_BASE, target_dir):
+    # Static fallback from disk (exact directory lookup)
+    target_dir = _resolve_session_dir(session_id)
+    if target_dir is not None:
         file_to_serve = (target_dir / (path if path else "index.html")).resolve()
         if is_safe_path(target_dir, file_to_serve) and file_to_serve.is_file():
             if file_to_serve.suffix == ".html":
@@ -1233,7 +1286,5 @@ async def serve_preview(session_id: str, path: str = ""):
 
 if __name__ == "__main__":
     import uvicorn
-    host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", 8000))
-    logger.info(f"Starting ForgeAI Server on http://{host}:{port}")
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    logger.info(f"Starting ForgeAI Server on http://{settings.host}:{settings.port}")
+    uvicorn.run(app, host=settings.host, port=settings.port, log_level=settings.log_level)

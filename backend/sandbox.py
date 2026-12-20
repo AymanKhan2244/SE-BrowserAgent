@@ -5,13 +5,16 @@ Provides Docker-based isolation for executing untrusted generated code.
 Falls back to host execution with security guards when Docker is unavailable.
 """
 
-import os
-import sys
+import ipaddress
 import logging
+import os
+import socket
 import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Any, Optional
-from dataclasses import dataclass
+from urllib.parse import urlparse
 
 logger = logging.getLogger("forgeai.sandbox")
 
@@ -24,6 +27,7 @@ class SandboxConfig:
     cpu_limit: float = 1.0
     timeout: int = 120
     network_disabled: bool = False
+    fail_closed: bool = False
     image: str = "python:3.12-slim"
 
 
@@ -31,44 +35,96 @@ class SandboxConfig:
 # SSRF Protection
 # ══════════════════════════════════════════════════════════════════════════════
 
-BLOCKED_CIDR_PREFIXES = [
-    "127.", "10.", "172.16.", "172.17.", "172.18.", "172.19.",
-    "172.20.", "172.21.", "172.22.", "172.23.", "172.24.",
-    "172.25.", "172.26.", "172.27.", "172.28.", "172.29.",
-    "172.30.", "172.31.", "192.168.", "169.254.",
-    "0.", "fd", "fe80:",
-]
-
-BLOCKED_HOSTNAMES = [
+BLOCKED_HOSTNAMES = {
     "metadata.google.internal",
     "metadata",
     "kubernetes.default",
-]
+    "kubernetes.default.svc",
+    "localhost",
+}
+
+_SAFE_HOST_ENV_KEYS = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+)
+
+
+def _sanitized_env() -> Dict[str, str]:
+    """Return a minimal environment without server secrets (API keys, JWT, DB)."""
+    env = {k: os.environ[k] for k in _SAFE_HOST_ENV_KEYS if k in os.environ}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _is_ip_blocked(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP address is private, loopback, link-local, reserved, multicast, or CGNAT."""
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return _is_ip_blocked(addr.ipv4_mapped)
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
 
 
 def is_ssrf_safe(url: str) -> bool:
-    """Validate that a URL does not target internal/metadata endpoints."""
-    from urllib.parse import urlparse
-    import socket
-
+    """Validate that an external URL uses http/https and does not target internal/metadata endpoints."""
     try:
         parsed = urlparse(url)
-        hostname = parsed.hostname or ""
-
-        # Block known metadata hostnames
-        if hostname.lower() in BLOCKED_HOSTNAMES:
-            logger.warning(f"SSRF blocked: metadata hostname '{hostname}'")
+        if parsed.scheme not in ("http", "https"):
+            logger.warning(f"SSRF blocked: disallowed scheme '{parsed.scheme}'")
             return False
 
-        # Resolve and check IP
-        try:
-            ip = socket.gethostbyname(hostname)
-        except socket.gaierror:
-            return True  # Can't resolve, let it fail naturally
+        hostname = (parsed.hostname or "").strip().lower()
+        if not hostname:
+            return False
 
-        for prefix in BLOCKED_CIDR_PREFIXES:
-            if ip.startswith(prefix):
-                logger.warning(f"SSRF blocked: '{hostname}' resolved to internal IP '{ip}'")
+        if hostname in BLOCKED_HOSTNAMES or hostname.endswith(".internal") or hostname.endswith(".localhost"):
+            logger.warning(f"SSRF blocked: disallowed hostname '{hostname}'")
+            return False
+
+        # Direct IP literal check (handles IPv4 and IPv6)
+        try:
+            ip_obj = ipaddress.ip_address(hostname)
+            if _is_ip_blocked(ip_obj):
+                logger.warning(f"SSRF blocked: direct internal IP '{hostname}'")
+                return False
+            return True
+        except ValueError:
+            pass
+
+        # Resolve both IPv4 and IPv6; fail closed on resolution error
+        try:
+            infos = socket.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            logger.warning(f"SSRF blocked: could not resolve '{hostname}'")
+            return False
+
+        if not infos:
+            return False
+
+        for info in infos:
+            ip_str = info[4][0]
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+            except ValueError:
+                return False
+            if _is_ip_blocked(ip_obj):
+                logger.warning(f"SSRF blocked: '{hostname}' resolved to internal IP '{ip_str}'")
                 return False
 
         return True
@@ -89,22 +145,26 @@ def is_docker_available() -> bool:
             timeout=5,
         )
         return result.returncode == 0
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return False
 
 
 _docker_available: Optional[bool] = None
+_docker_checked_at: float = 0.0
+_DOCKER_CACHE_TTL = 60.0
 
 
 def check_docker() -> bool:
-    """Cached check for Docker availability."""
-    global _docker_available
-    if _docker_available is None:
+    """TTL-cached check for Docker availability."""
+    global _docker_available, _docker_checked_at
+    now = time.monotonic()
+    if _docker_available is None or (now - _docker_checked_at) > _DOCKER_CACHE_TTL:
         _docker_available = is_docker_available()
+        _docker_checked_at = now
         if _docker_available:
             logger.info("Docker sandbox: AVAILABLE")
         else:
-            logger.warning("Docker sandbox: NOT AVAILABLE — falling back to host execution with guards")
+            logger.warning("Docker sandbox: NOT AVAILABLE")
     return _docker_available
 
 
@@ -128,14 +188,22 @@ def run_in_sandbox(
 
     if config.enabled and check_docker():
         return _run_docker(project_path, command, config)
-    else:
-        return _run_host_guarded(project_path, command, config)
+    if config.enabled and config.fail_closed:
+        return {
+            "success": False,
+            "stdout": "",
+            "stderr": "Docker sandbox is required (SANDBOX_FAIL_CLOSED=true) but unavailable.",
+            "exit_code": -1,
+            "executed_in": "blocked",
+        }
+    return _run_host_guarded(project_path, command, config)
 
 
 def _run_docker(
     project_path: str,
     command: str,
     config: SandboxConfig,
+    session_id: str = "",
 ) -> Dict[str, Any]:
     """Execute command inside a disposable Docker container."""
     abs_path = str(Path(project_path).resolve())
@@ -146,12 +214,16 @@ def _run_docker(
         "--memory", config.memory_limit,
         f"--cpus={config.cpu_limit}",
         "--pids-limit", "256",
-        "--read-only",
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=100m",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
+        "-e", "PIP_CACHE_DIR=/tmp/pip-cache",
+        "-e", "PIP_TARGET=/workspace/.forgeai_deps",
+        "-e", "PYTHONPATH=/workspace/.forgeai_deps",
         "-v", f"{abs_path}:/workspace:rw",
         "-w", "/workspace",
         "--security-opt", "no-new-privileges",
     ]
+    if session_id:
+        docker_cmd.extend(["--label", f"forgeai.session={session_id}"])
 
     if config.network_disabled:
         docker_cmd.append("--network=none")
@@ -184,7 +256,14 @@ def _run_docker(
         }
     except Exception as exc:
         logger.error(f"Docker execution failed: {exc}")
-        # Fall back to host
+        if config.fail_closed:
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": f"Docker execution failed: {exc}",
+                "exit_code": -1,
+                "executed_in": "docker",
+            }
         return _run_host_guarded(project_path, command, config)
 
 
@@ -193,7 +272,7 @@ def _run_host_guarded(
     command: str,
     config: SandboxConfig,
 ) -> Dict[str, Any]:
-    """Execute command on host with security guards (fallback when Docker unavailable)."""
+    """Execute command on host with sanitized env and security guards."""
     logger.warning("Executing on host (no Docker isolation)")
 
     try:
@@ -204,10 +283,7 @@ def _run_host_guarded(
             capture_output=True,
             text=True,
             timeout=config.timeout,
-            env={
-                **os.environ,
-                "PYTHONDONTWRITEBYTECODE": "1",
-            },
+            env=_sanitized_env(),
         )
         return {
             "success": result.returncode == 0,
@@ -235,14 +311,18 @@ def _run_host_guarded(
 
 
 def cleanup_sandbox_resources(session_id: str) -> None:
-    """Clean up any lingering Docker containers for a session."""
-    if not check_docker():
+    """Force-remove any lingering Docker containers labelled for a session."""
+    if not session_id or not check_docker():
         return
     try:
-        subprocess.run(
-            ["docker", "ps", "-q", "--filter", f"label=forgeai.session={session_id}"],
+        ps = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", f"label=forgeai.session={session_id}"],
             capture_output=True,
+            text=True,
             timeout=5,
         )
-    except Exception:
-        pass
+        cids = [line.strip() for line in ps.stdout.splitlines() if line.strip()]
+        if cids:
+            subprocess.run(["docker", "rm", "-f", *cids], capture_output=True, timeout=10)
+    except Exception as exc:
+        logger.warning(f"Sandbox cleanup failed for session '{session_id}': {exc}")

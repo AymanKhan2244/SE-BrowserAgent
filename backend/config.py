@@ -5,11 +5,12 @@ Single source of truth for all application settings.
 Loaded from environment variables with .env file support.
 """
 
-import os
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 from pydantic_settings import BaseSettings
 from pydantic import Field
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
@@ -24,8 +25,10 @@ class Settings(BaseSettings):
     # ── Security & OAuth 2.0 / OIDC ──
     forgeai_api_key: str = Field(default="", alias="FORGEAI_API_KEY")
     jwt_secret: str = Field(default="", alias="JWT_SECRET")
+    jwt_secret_file: Path = Field(default=_PROJECT_ROOT / ".forgeai_jwt_secret", alias="JWT_SECRET_FILE")
     jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
     jwt_expiry_minutes: int = Field(default=1440, alias="JWT_EXPIRY_MINUTES")
+    cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
     oidc_issuer: str = Field(default="", alias="OIDC_ISSUER")
     oidc_client_id: str = Field(default="", alias="OIDC_CLIENT_ID")
     oidc_client_secret: str = Field(default="", alias="OIDC_CLIENT_SECRET")
@@ -44,9 +47,18 @@ class Settings(BaseSettings):
     )
 
     # ── Database ──
-    database_url: str = Field(default="sqlite:///./forgeai.db", alias="DATABASE_URL")
+    database_url: str = Field(
+        default=f"sqlite:///{(_PROJECT_ROOT / 'forgeai.db').as_posix()}",
+        alias="DATABASE_URL",
+    )
 
     # ── LLM Providers ──
+    nvidia_api_key: str = Field(default="", alias="NVIDIA_API_KEY")
+    nvidia_api_key1: str = Field(default="", alias="NVIDIA_API_KEY1")
+    nvidia_api_key2: str = Field(default="", alias="NVIDIA_API_KEY2")
+    nvidia_api_key3: str = Field(default="", alias="NVIDIA_API_KEY3")
+    nvidia_api_key4: str = Field(default="", alias="NVIDIA_API_KEY4")
+
     groq_api_key: str = Field(default="", alias="GROQ_API_KEY")
     groq_api_key1: str = Field(default="", alias="GROQ_API_KEY1")
     groq_api_key2: str = Field(default="", alias="GROQ_API_KEY2")
@@ -68,14 +80,15 @@ class Settings(BaseSettings):
 
     # ── Sandbox ──
     sandbox_enabled: bool = Field(default=True, alias="SANDBOX_ENABLED")
+    sandbox_fail_closed: bool = Field(default=False, alias="SANDBOX_FAIL_CLOSED")
     sandbox_memory_limit: str = Field(default="512m", alias="SANDBOX_MEMORY_LIMIT")
     sandbox_cpu_limit: float = Field(default=1.0, alias="SANDBOX_CPU_LIMIT")
     sandbox_timeout: int = Field(default=120, alias="SANDBOX_TIMEOUT")
     sandbox_network_disabled: bool = Field(default=False, alias="SANDBOX_NETWORK_DISABLED")
 
     # ── Paths ──
-    output_base: Path = Field(default=Path("generated_projects"), alias="OUTPUT_BASE")
-    static_dir: Path = Field(default=Path("out"), alias="STATIC_DIR")
+    output_base: Path = Field(default=_PROJECT_ROOT / "generated_projects", alias="OUTPUT_BASE")
+    static_dir: Path = Field(default=_PROJECT_ROOT / "frontend" / "out", alias="STATIC_DIR")
 
     # ── Rate Limiting ──
     rate_limit_default: str = Field(default="30/minute", alias="RATE_LIMIT_DEFAULT")
@@ -86,6 +99,24 @@ class Settings(BaseSettings):
     otel_endpoint: str = Field(default="", alias="OTEL_EXPORTER_OTLP_ENDPOINT")
     langsmith_api_key: str = Field(default="", alias="LANGSMITH_API_KEY")
     langsmith_project: str = Field(default="forgeai", alias="LANGSMITH_PROJECT")
+
+    @property
+    def effective_nvidia_keys(self) -> dict:
+        """Return resolved per-agent NVIDIA API keys with fallback to default."""
+        default = (
+            self.nvidia_api_key
+            or self.nvidia_api_key1
+            or self.nvidia_api_key2
+            or self.nvidia_api_key3
+            or self.nvidia_api_key4
+        ).strip()
+        return {
+            "planner": (self.nvidia_api_key1.strip() or default),
+            "architect": (self.nvidia_api_key2.strip() or default),
+            "coder": (self.nvidia_api_key3.strip() or default),
+            "debugger": (self.nvidia_api_key4.strip() or default),
+            "default": default,
+        }
 
     @property
     def effective_groq_keys(self) -> dict:

@@ -5,10 +5,11 @@ Redis-backed session and pipeline state persistence.
 Falls back to in-memory storage when Redis is unavailable.
 """
 
-import json
-import time
-import logging
 import fnmatch
+import json
+import logging
+import threading
+import time
 from typing import Dict, Any, Optional, List
 
 logger = logging.getLogger("forgeai.state")
@@ -76,7 +77,7 @@ class RedisBackend(StateBackend):
 
     def keys(self, pattern: str = "*") -> List[str]:
         prefix_len = len(self._prefix)
-        return [k[prefix_len:] for k in self._client.keys(self._key(pattern))]
+        return [k[prefix_len:] for k in self._client.scan_iter(match=self._key(pattern), count=100)]
 
     def health_check(self) -> Dict[str, Any]:
         try:
@@ -92,11 +93,13 @@ class RedisBackend(StateBackend):
 
 
 class InMemoryBackend(StateBackend):
-    """In-memory fallback state storage."""
+    """Thread-safe bounded in-memory fallback state storage."""
 
-    def __init__(self):
+    def __init__(self, max_entries: int = 1000):
         self._store: Dict[str, Dict[str, Any]] = {}
         self._expiry: Dict[str, float] = {}
+        self._max_entries = max_entries
+        self._lock = threading.RLock()
         logger.warning("Using in-memory state backend (data will not survive restarts)")
 
     def _cleanup(self) -> None:
@@ -107,33 +110,44 @@ class InMemoryBackend(StateBackend):
             self._expiry.pop(k, None)
 
     def get(self, key: str) -> Optional[Dict[str, Any]]:
-        self._cleanup()
-        return self._store.get(key)
+        with self._lock:
+            self._cleanup()
+            return self._store.get(key)
 
     def set(self, key: str, value: Dict[str, Any], ttl: int = 3600) -> None:
-        self._store[key] = value
-        self._expiry[key] = time.time() + ttl
+        with self._lock:
+            self._cleanup()
+            if key not in self._store and len(self._store) >= self._max_entries:
+                oldest = min(self._expiry, key=self._expiry.get)
+                self._store.pop(oldest, None)
+                self._expiry.pop(oldest, None)
+            self._store[key] = value
+            self._expiry[key] = time.time() + ttl
 
     def delete(self, key: str) -> None:
-        self._store.pop(key, None)
-        self._expiry.pop(key, None)
+        with self._lock:
+            self._store.pop(key, None)
+            self._expiry.pop(key, None)
 
     def exists(self, key: str) -> bool:
-        self._cleanup()
-        return key in self._store
+        with self._lock:
+            self._cleanup()
+            return key in self._store
 
     def keys(self, pattern: str = "*") -> List[str]:
-        self._cleanup()
-        if pattern == "*":
-            return list(self._store.keys())
-        return [k for k in self._store.keys() if fnmatch.fnmatch(k, pattern)]
+        with self._lock:
+            self._cleanup()
+            if pattern == "*":
+                return list(self._store.keys())
+            return [k for k in self._store.keys() if fnmatch.fnmatch(k, pattern)]
 
     def health_check(self) -> Dict[str, Any]:
-        return {
-            "status": "connected",
-            "backend": "in-memory",
-            "entries": len(self._store),
-        }
+        with self._lock:
+            return {
+                "status": "connected",
+                "backend": "in-memory",
+                "entries": len(self._store),
+            }
 
 
 def create_backend(redis_url: str = "") -> StateBackend:
@@ -154,6 +168,7 @@ class SessionManager:
 
     def __init__(self, backend: StateBackend):
         self.backend = backend
+        self._lock = threading.Lock()
 
     def create_session(self, session_id: str, data: Dict[str, Any]) -> None:
         """Create a new pipeline session."""
@@ -167,11 +182,12 @@ class SessionManager:
         self.backend.set(f"session:{session_id}", session_data, ttl=86400)  # 24h TTL
 
     def update_session(self, session_id: str, data: Dict[str, Any]) -> None:
-        """Update existing session data."""
-        existing = self.backend.get(f"session:{session_id}") or {}
-        existing.update(data)
-        existing["updated_at"] = time.time()
-        self.backend.set(f"session:{session_id}", existing, ttl=86400)
+        """Atomically update existing session data."""
+        with self._lock:
+            existing = self.backend.get(f"session:{session_id}") or {}
+            existing.update(data)
+            existing["updated_at"] = time.time()
+            self.backend.set(f"session:{session_id}", existing, ttl=86400)
 
     def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve session data."""

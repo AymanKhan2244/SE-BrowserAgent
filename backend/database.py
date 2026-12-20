@@ -101,6 +101,21 @@ class ProjectFileModel(Base):
 class DatabaseManager:
     """Manages SQLAlchemy engine, sessions, and CRUD operations."""
 
+    def _configure_sqlite(self) -> None:
+        """Enable WAL mode, busy timeout, and foreign key enforcement for SQLite."""
+        from sqlalchemy import event
+
+        @event.listens_for(self.engine, "connect")
+        def _set_sqlite_pragma(dbapi_conn, _connection_record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            try:
+                cursor.execute("PRAGMA journal_mode=WAL")
+            except Exception:
+                pass
+            cursor.close()
+
     def __init__(self, database_url: str = "sqlite:///./forgeai.db"):
         url = (database_url or "sqlite:///./forgeai.db").strip()
         if url.startswith("postgres://"):
@@ -116,6 +131,8 @@ class DatabaseManager:
 
         self.url = url
         self.engine = create_engine(url, **engine_kwargs)
+        if is_sqlite:
+            self._configure_sqlite()
         self.SessionLocal = sessionmaker(
             autocommit=False,
             autoflush=False,
@@ -167,13 +184,16 @@ class DatabaseManager:
         provider_sub: str = "",
         password_hash: str = "",
         roles: Optional[List[str]] = None,
+        email_verified: bool = True,
     ) -> Dict[str, Any]:
         now = time.time()
-        norm_email = email.lower().strip()
+        norm_email = (email or "").lower().strip()
         with self.SessionLocal() as db:
             user = db.get(UserModel, user_id)
-            if not user and norm_email:
-                user = db.query(UserModel).filter(UserModel.email == norm_email).first()
+            if not user and norm_email and email_verified:
+                existing = db.query(UserModel).filter(UserModel.email == norm_email).first()
+                if existing and existing.provider == provider:
+                    user = existing
             if user:
                 user.name = name or user.name
                 user.picture = picture or user.picture
@@ -183,9 +203,12 @@ class DatabaseManager:
                     user.password_hash = password_hash
                 user.last_login = now
             else:
+                safe_email = norm_email or f"{user_id}@no-email.local"
+                if norm_email and db.query(UserModel).filter(UserModel.email == norm_email).first():
+                    safe_email = f"{user_id}@unverified.local"
                 user = UserModel(
                     id=user_id,
-                    email=norm_email,
+                    email=safe_email,
                     name=name,
                     picture=picture,
                     provider=provider,
@@ -346,6 +369,12 @@ class DatabaseManager:
             rows = q.order_by(desc(ProjectModel.updated_at)).all()
             return [self._project_to_dict(r) for r in rows]
 
+    def list_all_known_keys(self) -> tuple[set, set]:
+        """Return (all_ids, all_slugs) across all users for safe disk-sync deduplication."""
+        with self.SessionLocal() as db:
+            rows = db.query(ProjectModel.id, ProjectModel.slug).all()
+            return {r[0] for r in rows}, {r[1] for r in rows if r[1]}
+
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
         with self.SessionLocal() as db:
             proj = db.get(ProjectModel, project_id)
@@ -355,9 +384,15 @@ class DatabaseManager:
 
     def get_project_files(self, project_id: str) -> List[Dict[str, Any]]:
         with self.SessionLocal() as db:
+            target_id = project_id
+            proj = db.get(ProjectModel, project_id)
+            if not proj:
+                proj = db.query(ProjectModel).filter(ProjectModel.slug == project_id).first()
+                if proj:
+                    target_id = proj.id
             rows = (
                 db.query(ProjectFileModel)
-                .filter(ProjectFileModel.project_id == project_id)
+                .filter(ProjectFileModel.project_id == target_id)
                 .order_by(ProjectFileModel.path)
                 .all()
             )

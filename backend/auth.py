@@ -31,11 +31,19 @@ SESSION_COOKIE_NAME = "forgeai_token"
 
 # ── Password Hashing (PBKDF2-HMAC-SHA256) ─────────────────────────────────────
 
+_PBKDF2_ITERATIONS = 310_000
+
+
 def hash_password(password: str) -> str:
     """Hash a password with a random 16-byte salt using PBKDF2-HMAC-SHA256."""
     salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
-    return f"pbkdf2_sha256$120000${salt}${dk.hex()}"
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        _PBKDF2_ITERATIONS,
+    )
+    return f"pbkdf2_sha256${_PBKDF2_ITERATIONS}${salt}${dk.hex()}"
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
@@ -70,8 +78,10 @@ except ImportError:
 
 def _load_or_create_local_secret() -> str:
     """Ensure JWT session cookies always have a persistent secret even if JWT_SECRET is unset."""
-    secret_file = Path(".forgeai_jwt_secret")
+    from backend.config import settings
+    secret_file = Path(settings.jwt_secret_file)
     try:
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
         if secret_file.exists():
             val = secret_file.read_text(encoding="utf-8").strip()
             if len(val) >= 32:
@@ -81,6 +91,31 @@ def _load_or_create_local_secret() -> str:
         return val
     except Exception:
         return secrets.token_urlsafe(48)
+
+
+# ── Token Revocation Blocklist (in-memory, process-local) ─────────────────────
+
+_revoked_jtis: Dict[str, float] = {}
+
+
+def revoke_token(token: str, secret: str = "", algorithm: str = "HS256") -> None:
+    """Add a JWT's jti (or token digest) to the revocation blocklist until expiry."""
+    if not token:
+        return
+    now = time.time()
+    for k, exp in list(_revoked_jtis.items()):
+        if exp < now:
+            _revoked_jtis.pop(k, None)
+    key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    exp = now + 86400
+    if HAS_PYJWT and secret:
+        try:
+            payload = pyjwt.decode(token, secret, algorithms=[algorithm])
+            key = str(payload.get("jti") or key)
+            exp = float(payload.get("exp") or exp)
+        except Exception:
+            pass
+    _revoked_jtis[key] = exp
 
 
 @dataclass
@@ -112,6 +147,7 @@ def create_token(
         raise RuntimeError("PyJWT required for token creation. Install with: pip install PyJWT")
 
     payload = {
+        "jti": secrets.token_hex(16),
         "sub": user_id,
         "email": email,
         "name": name,
@@ -124,13 +160,19 @@ def create_token(
 
 
 def decode_token(token: str, secret: str = "", algorithm: str = "HS256") -> Optional[User]:
-    """Decode and validate a JWT token."""
-    if not HAS_PYJWT:
+    """Decode, validate, and check revocation status of a JWT token."""
+    if not HAS_PYJWT or not token:
         return None
     try:
         payload = pyjwt.decode(token, secret, algorithms=[algorithm])
+        sub = str(payload.get("sub") or "").strip()
+        if not sub:
+            return None
+        jti = str(payload.get("jti") or hashlib.sha256(token.encode("utf-8")).hexdigest())
+        if jti in _revoked_jtis:
+            return None
         return User(
-            user_id=payload.get("sub", ""),
+            user_id=sub,
             email=payload.get("email", ""),
             name=payload.get("name", ""),
             picture=payload.get("picture", ""),
@@ -252,11 +294,29 @@ class OIDCClient:
 
             claims: Dict[str, Any] = {}
             id_token = tokens.get("id_token")
+            jwks_uri = discovery.get("jwks_uri")
             if id_token and HAS_PYJWT:
+                if not jwks_uri:
+                    raise HTTPException(status_code=401, detail="OIDC discovery missing jwks_uri")
                 try:
-                    claims = pyjwt.decode(id_token, options={"verify_signature": False})
+                    jwk_client = pyjwt.PyJWKClient(jwks_uri)
+                    signing_key = jwk_client.get_signing_key_from_jwt(id_token)
+                    claims = pyjwt.decode(
+                        id_token,
+                        signing_key.key,
+                        algorithms=["RS256", "RS384", "RS512", "ES256", "ES384", "ES512"],
+                        audience=self.client_id,
+                        issuer=discovery.get("issuer", self.issuer),
+                        options={"require": ["exp", "iat", "sub", "iss", "aud"]},
+                    )
                 except Exception as exc:
-                    logger.warning(f"Could not decode id_token claims: {exc}")
+                    logger.warning(f"OIDC id_token verification failed: {exc}")
+                    raise HTTPException(status_code=401, detail="Invalid OIDC id_token")
+
+                expected_nonce = pending.get("nonce")
+                token_nonce = claims.get("nonce")
+                if expected_nonce and token_nonce != expected_nonce:
+                    raise HTTPException(status_code=401, detail="OIDC nonce mismatch")
 
             access_token = tokens.get("access_token")
             if access_token and userinfo_endpoint and not claims.get("email"):
@@ -265,7 +325,10 @@ class OIDCClient:
                     headers={"Authorization": f"Bearer {access_token}"},
                 )
                 if ui_resp.status_code == 200:
-                    claims.update(ui_resp.json())
+                    ui_data = ui_resp.json()
+                    if claims.get("sub") and ui_data.get("sub") and str(ui_data["sub"]) != str(claims["sub"]):
+                        raise HTTPException(status_code=401, detail="OIDC userinfo subject mismatch")
+                    claims.update(ui_data)
 
         sub = str(claims.get("sub") or "")
         if not sub:
@@ -274,6 +337,7 @@ class OIDCClient:
         return {
             "sub": sub,
             "email": claims.get("email", ""),
+            "email_verified": bool(claims.get("email_verified", False)),
             "name": claims.get("name") or claims.get("preferred_username") or claims.get("email", ""),
             "picture": claims.get("picture", ""),
         }
@@ -290,10 +354,12 @@ class SessionOwnership:
     def register(self, session_id: str, user_id: str) -> None:
         self._owners[session_id] = user_id
 
-    def check(self, session_id: str, user_id: str) -> bool:
-        """Check if user owns the session. Returns True if no owner registered."""
-        owner = self._owners.get(session_id)
-        return owner is None or owner == user_id
+    def check(self, session_id: str, user_id: str, db_owner: Optional[str] = None) -> bool:
+        """Check if user owns the session. Uses DB owner fallback and fails closed on mismatch."""
+        owner = db_owner if db_owner is not None else self._owners.get(session_id)
+        if owner is None:
+            return False
+        return owner == user_id
 
     def remove(self, session_id: str) -> None:
         self._owners.pop(session_id, None)
@@ -358,14 +424,14 @@ class AuthMiddleware:
         if user:
             return user
 
-        # If strict JWT is configured and an invalid Bearer token was supplied
-        if self.jwt_secret and request.headers.get("Authorization", "").startswith("Bearer "):
+        # Reject invalid Bearer tokens unconditionally instead of falling through
+        if request.headers.get("Authorization", "").startswith("Bearer "):
             raise HTTPException(status_code=401, detail="Invalid or expired token")
 
-        # 2. Try static API key
+        # 2. Try static API key (constant-time comparison)
         if self.api_key:
             header_key = request.headers.get("X-API-Key", "").strip()
-            if header_key == self.api_key:
+            if header_key and hmac.compare_digest(header_key, self.api_key):
                 return User(user_id="api-key-user", name="API Key User", roles=["user", "admin"])
 
             raise HTTPException(
@@ -373,15 +439,26 @@ class AuthMiddleware:
                 detail="Authentication required. Provide X-API-Key header or Bearer token.",
             )
 
-        # 3. Open mode (no strict API key or JWT enforcement configured)
-        if not self.api_key and not self.jwt_secret:
-            return None
+        # 3. Require auth whenever strict JWT or OIDC is configured
+        if self.jwt_secret or self.oidc_configured:
+            raise HTTPException(status_code=401, detail="Authentication required.")
 
-        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+        # 4. Open development mode (no API key, JWT_SECRET, or OIDC configured)
+        return None
 
-    def require_session_owner(self, session_id: str, user: Optional[User]) -> None:
+    def require_session_owner(
+        self,
+        session_id: str,
+        user: Optional[User],
+        db_owner: Optional[str] = None,
+    ) -> None:
         """Verify the authenticated user owns the given session."""
+        if self.api_key or self.jwt_secret or self.oidc_configured:
+            if user is None:
+                raise HTTPException(status_code=401, detail="Authentication required.")
         if user is None:
             return
-        if not session_ownership.check(session_id, user.user_id):
+        if user.is_admin:
+            return
+        if not session_ownership.check(session_id, user.user_id, db_owner=db_owner):
             raise HTTPException(status_code=403, detail="Access denied: you do not own this session")

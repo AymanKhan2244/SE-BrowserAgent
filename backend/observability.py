@@ -5,6 +5,8 @@ Structured JSON logging, Prometheus-style metrics, and
 OpenTelemetry / LangSmith tracing integration.
 """
 
+from collections import deque
+import threading
 import time
 import json
 import logging
@@ -80,47 +82,60 @@ def setup_logging(level: str = "INFO", json_output: bool = True) -> None:
 
 @dataclass
 class Counter:
-    """Simple counter metric."""
+    """Thread-safe counter metric."""
     name: str
     description: str
     _value: float = 0.0
     _labels: Dict[str, float] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def inc(self, amount: float = 1.0, labels: Optional[Dict[str, str]] = None) -> None:
-        if labels:
-            key = json.dumps(labels, sort_keys=True)
-            self._labels[key] = self._labels.get(key, 0.0) + amount
-        else:
-            self._value += amount
+        with self._lock:
+            if labels:
+                key = json.dumps(labels, sort_keys=True)
+                self._labels[key] = self._labels.get(key, 0.0) + amount
+            else:
+                self._value += amount
 
     def value(self, labels: Optional[Dict[str, str]] = None) -> float:
-        if labels:
-            key = json.dumps(labels, sort_keys=True)
-            return self._labels.get(key, 0.0)
-        return self._value
+        with self._lock:
+            if labels:
+                key = json.dumps(labels, sort_keys=True)
+                return self._labels.get(key, 0.0)
+            return self._value
 
 
 @dataclass
 class Histogram:
-    """Simple histogram metric for tracking distributions."""
+    """Thread-safe bounded histogram metric for tracking distributions."""
     name: str
     description: str
-    _values: list = field(default_factory=list)
+    max_samples: int = 1000
+    _values: deque = field(default_factory=lambda: deque(maxlen=1000))
+    _total_count: int = 0
+    _total_sum: float = 0.0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def observe(self, value: float) -> None:
-        self._values.append(value)
+        with self._lock:
+            self._values.append(value)
+            self._total_count += 1
+            self._total_sum += value
 
     @property
     def count(self) -> int:
-        return len(self._values)
+        with self._lock:
+            return self._total_count
 
     @property
     def sum(self) -> float:
-        return sum(self._values) if self._values else 0.0
+        with self._lock:
+            return self._total_sum
 
     @property
     def avg(self) -> float:
-        return self.sum / self.count if self.count > 0 else 0.0
+        with self._lock:
+            return self._total_sum / self._total_count if self._total_count > 0 else 0.0
 
 
 class Metrics:

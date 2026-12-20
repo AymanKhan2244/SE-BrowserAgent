@@ -49,12 +49,16 @@ export default function Header({
   }, []);
 
   const handleLogout = async () => {
+    const token =
+      typeof window !== "undefined" ? localStorage.getItem("forgeai_token") : null;
     await fetch(`${API_BASE}/api/auth/logout`, {
       method: "POST",
       credentials: "include",
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     }).catch(() => {});
     if (typeof window !== "undefined") {
       localStorage.removeItem("forgeai_token");
+      localStorage.removeItem("forgeai_session_id");
       window.location.href = "/login";
     }
     setAuthUser(null);

@@ -79,24 +79,45 @@ llm_groq_fallback = (
     else None
 )
 # ── LLM setup ──────────────────────────────────────────────────────────────────
-from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
+import re
+import shlex
 
 
-ALLOWED_INSTALL_COMMANDS = [
-    "pip install",
-    "npm install",
-    "yarn install",
-    "pip3 install",
-    "python -m pip install",
-    "python3 -m pip install",
-]
+ALLOWED_INSTALL_PREFIXES = (
+    ("pip", "install"),
+    ("pip3", "install"),
+    ("npm", "install"),
+    ("yarn", "install"),
+    ("python", "-m", "pip", "install"),
+    ("python3", "-m", "pip", "install"),
+)
+
+_SHELL_META_RE = re.compile(r"[;&|`$<>()\r\n]")
+
+
+def _sanitize_slug(name: str, fallback: str = "project") -> str:
+    """Convert an arbitrary project name into a safe single-segment filesystem slug."""
+    raw = (name or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9_-]+", "-", raw).strip("-_")
+    if not slug or slug in (".", ".."):
+        return fallback
+    return slug[:80]
 
 
 def _is_command_allowed(command: str) -> bool:
-    """Check if the command starts with an allowed install prefix."""
-    return any(command.strip().startswith(prefix) for prefix in ALLOWED_INSTALL_COMMANDS)
+    """Allow only single install commands with no shell metacharacters or chaining."""
+    cmd = (command or "").strip()
+    if not cmd or _SHELL_META_RE.search(cmd):
+        return False
+    try:
+        tokens = tuple(shlex.split(cmd, posix=(os.name != "nt")))
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    return any(tokens[: len(prefix)] == prefix for prefix in ALLOWED_INSTALL_PREFIXES)
 
 
 def _validate_cwd(cwd: str, expected_base: str) -> bool:
@@ -757,20 +778,23 @@ import subprocess
 def terminal_agent(project_path: str, install_command: str) -> dict:
     """
     Runs inside the generated project folder:
-    1. pip install -r requirements.txt
+    1. Validated install command (e.g. pip install -r requirements.txt)
     2. python -m py_compile on every .py file
+    3. JSON and optional JS syntax checks
     Returns a dict with success, executed_commands, stdout, stderr, exit_code.
     """
-    # TODO: Replace with Docker container execution for full isolation
+    from backend.config import settings
+    from backend.observability import metrics
+    from backend.sandbox import run_in_sandbox, SandboxConfig
+
     logger.info(f"[5/5] Terminal Agent running in '{project_path}'...")
-    root = Path(project_path)
+    root = Path(project_path).resolve()
     commands: list = []
     stdout_logs: list = []
     stderr_logs: list = []
     final_exit_code = 0
 
-    # --- Validate cwd is under a known safe base ---
-    projects_base = str(Path("generated_projects").resolve())
+    projects_base = str(settings.output_base.resolve())
     if not _validate_cwd(str(root), projects_base):
         logger.error(f"     SECURITY: project path '{root}' is not under '{projects_base}', refusing to execute")
         return {
@@ -781,16 +805,15 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
             "exit_code": -1,
         }
 
-    # --- Install dependencies ---
     install_cmd = (install_command or "").strip()
     no_op_install = not install_cmd or install_cmd.startswith("#") or install_cmd.lower() in {"none", "n/a", "skip"}
 
     if (root / "requirements.txt").exists() and not no_op_install:
         if _is_command_allowed(install_cmd):
-            # Normalize pip install to current Python executable (avoids PEP 668 / PATH issues)
             if install_cmd.startswith("pip install") or install_cmd.startswith("pip3 install"):
                 sub_args = install_cmd.split(maxsplit=2)[-1] if len(install_cmd.split()) > 2 else ""
-                install_cmd = f'"{sys.executable}" -m pip install {sub_args}'.strip()
+                py_exe = subprocess.list2cmdline([sys.executable]) if os.name == "nt" else shlex.quote(sys.executable)
+                install_cmd = f"{py_exe} -m pip install {sub_args}".strip()
             commands.append(install_cmd)
         else:
             logger.warning(f"     SECURITY: install command '{install_cmd}' not in whitelist, skipping")
@@ -800,13 +823,16 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
     else:
         logger.info("     No dependency install required, skipping install")
 
-    # --- Compile-check every Python file ---
-    py_files = list(root.rglob("*.py"))
+    py_files = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*.py"))]
     if py_files:
-        relative_paths = " ".join(f'"{p.relative_to(root)}"' for p in py_files)
-        commands.append(f'"{sys.executable}" -m py_compile {relative_paths}')
+        if os.name == "nt":
+            relative_paths = " ".join(subprocess.list2cmdline([p]) for p in py_files)
+            py_exe = subprocess.list2cmdline([sys.executable])
+        else:
+            relative_paths = " ".join(shlex.quote(p) for p in py_files)
+            py_exe = shlex.quote(sys.executable)
+        commands.append(f"{py_exe} -m py_compile {relative_paths}")
 
-    # --- Validate JSON files (e.g., package.json) ---
     json_files = [p for p in root.rglob("*.json") if "node_modules" not in str(p)]
     for jf in json_files:
         try:
@@ -815,19 +841,32 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
             stderr_logs.append(f"\n===== JSON check: {jf.relative_to(root)} =====\nInvalid JSON: {exc}")
             final_exit_code = -1
 
-    # --- Syntax-check JS files if node is available (batched to avoid per-file overhead) ---
-    js_files = [p for p in root.rglob("*.js") if "node_modules" not in str(p)]
+    js_files = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*.js")) if "node_modules" not in str(p)]
     if js_files:
         import shutil as _shutil
         if _shutil.which("node"):
-            checks = " && ".join(f'node --check "{jsf.relative_to(root)}"' for jsf in js_files[:30])
+            if os.name == "nt":
+                checks = " && ".join(f"node --check {subprocess.list2cmdline([jsf])}" for jsf in js_files[:30])
+            else:
+                checks = " && ".join(f"node --check {shlex.quote(jsf)}" for jsf in js_files[:30])
             commands.append(checks)
+
+    sandbox_cfg = SandboxConfig(
+        enabled=settings.sandbox_enabled,
+        memory_limit=settings.sandbox_memory_limit,
+        cpu_limit=settings.sandbox_cpu_limit,
+        timeout=settings.sandbox_timeout,
+        network_disabled=settings.sandbox_network_disabled,
+        fail_closed=settings.sandbox_fail_closed,
+    )
 
     for command in commands:
         logger.info(f"     $ {command}")
         try:
-            from backend.sandbox import run_in_sandbox, SandboxConfig
-            res = run_in_sandbox(str(root), command, SandboxConfig(timeout=300))
+            metrics.sandbox_runs.inc()
+            res = run_in_sandbox(str(root), command, sandbox_cfg)
+            if "timed out" in (res.get("stderr") or "").lower():
+                metrics.sandbox_timeouts.inc()
             stdout_logs.append(f"\n===== {command} =====\n{res['stdout']}")
             stderr_logs.append(f"\n===== {command} =====\n{res['stderr']}")
             if not res["success"]:
@@ -863,22 +902,35 @@ def terminal_agent(project_path: str, install_command: str) -> dict:
 def save_project(
     files: List[GeneratedFile],
     manifest: ProjectManifest,
-    root: str = "generated_project",
+    root: str = "",
 ) -> Path:
-    root_path = Path(root)
+    from backend.config import settings
+
+    if not root:
+        root = str(settings.output_base / _sanitize_slug(manifest.project_name, "generated_project"))
+    root_path = Path(root).resolve()
     root_path.mkdir(parents=True, exist_ok=True)
 
+    written_files: List[tuple[Path, str]] = []
     for gf in files:
-        full_path = root_path / gf.path
+        rel_raw = (gf.path or "").replace("\\", "/").lstrip("/")
+        if not rel_raw or ".." in Path(rel_raw).parts:
+            logger.warning(f"SECURITY: skipping unsafe generated file path '{gf.path}'")
+            continue
+        full_path = (root_path / rel_raw).resolve()
+        if not full_path.is_relative_to(root_path):
+            logger.warning(f"SECURITY: path traversal blocked for '{gf.path}'")
+            continue
         full_path.parent.mkdir(parents=True, exist_ok=True)
         full_path.write_text(gf.content, encoding="utf-8")
+        arcname = full_path.relative_to(root_path).as_posix()
+        written_files.append((full_path, arcname))
 
-    # Write a top-level SETUP.md with run instructions
     setup_md = (
         f"# {manifest.project_name}\n\n"
         f"## Setup\n\n"
         f"```bash\n"
-        f"cd {root}\n"
+        f"cd {root_path.name}\n"
         f"{manifest.install_command}\n"
         f"```\n\n"
         f"## Run\n\n"
@@ -890,14 +942,13 @@ def save_project(
     )
     (root_path / "SETUP.md").write_text(setup_md, encoding="utf-8")
 
-    # Create a zip archive next to the project folder
-    zip_path = Path(root + ".zip")
+    zip_path = root_path.with_name(root_path.name + ".zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for gf in files:
-            zf.write(root_path / gf.path, gf.path)
+        for full_path, arcname in written_files:
+            zf.write(full_path, arcname)
         zf.writestr("SETUP.md", setup_md)
 
-    logger.info(f"Project saved  ->  {root_path.resolve()}")
+    logger.info(f"Project saved  ->  {root_path}")
     logger.info(f"Zip archive    ->  {zip_path.resolve()}")
     return root_path
 

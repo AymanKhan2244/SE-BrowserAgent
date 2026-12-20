@@ -5,6 +5,7 @@ Multi-provider LLM orchestration with automatic failover,
 circuit breaking, and rate limit handling.
 """
 
+import threading
 import time
 import re
 import logging
@@ -31,34 +32,37 @@ class ProviderConfig:
 
 @dataclass
 class CircuitBreaker:
-    """Simple circuit breaker to avoid hammering failing providers."""
+    """Thread-safe circuit breaker to avoid hammering failing providers."""
     failure_count: int = 0
     failure_threshold: int = 3
     reset_timeout: float = 60.0  # seconds
     last_failure_time: float = 0.0
     state: str = "closed"  # closed, open, half-open
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record_failure(self) -> None:
-        self.failure_count += 1
-        self.last_failure_time = time.time()
-        if self.failure_count >= self.failure_threshold:
-            self.state = "open"
-            logger.warning(f"Circuit breaker OPENED after {self.failure_count} failures")
+        with self._lock:
+            self.failure_count += 1
+            self.last_failure_time = time.time()
+            if self.failure_count >= self.failure_threshold:
+                self.state = "open"
+                logger.warning(f"Circuit breaker OPENED after {self.failure_count} failures")
 
     def record_success(self) -> None:
-        self.failure_count = 0
-        self.state = "closed"
+        with self._lock:
+            self.failure_count = 0
+            self.state = "closed"
 
     def allow_request(self) -> bool:
-        if self.state == "closed":
-            return True
-        if self.state == "open":
-            if time.time() - self.last_failure_time > self.reset_timeout:
-                self.state = "half-open"
+        with self._lock:
+            if self.state == "closed":
                 return True
-            return False
-        # half-open: allow one test request
-        return True
+            if self.state == "open":
+                if time.time() - self.last_failure_time > self.reset_timeout:
+                    self.state = "half-open"
+                    return True
+                return False
+            return True
 
 
 class LLMProviderManager:
@@ -130,7 +134,8 @@ class LLMProviderManager:
 
     def _create_instance(self, provider: ProviderConfig) -> Any:
         """Create a LangChain LLM instance for the given provider."""
-        cache_key = f"{provider.name}:{provider.model}"
+        key_suffix = hash(provider.api_key) & 0xFFFFFFFF
+        cache_key = f"{provider.name}:{provider.model}:{provider.temperature}:{key_suffix}"
         if cache_key in self._llm_cache:
             return self._llm_cache[cache_key]
 
@@ -206,6 +211,7 @@ class LLMProviderManager:
 
                     # Rate limit: backoff and retry with same provider
                     if "429" in exc_str or "rate_limit" in exc_str.lower():
+                        last_error = exc
                         wait_match = re.search(r"try again in (\d+\.?\d*)", exc_str)
                         wait_time = (
                             float(wait_match.group(1)) + 1.0
@@ -215,8 +221,11 @@ class LLMProviderManager:
                         logger.warning(
                             f"Rate limited on {provider.name}, waiting {wait_time:.1f}s"
                         )
-                        time.sleep(wait_time)
-                        continue
+                        if attempt + 1 < provider.max_retries:
+                            time.sleep(wait_time)
+                            continue
+                        cb.record_failure()
+                        break
 
                     # Other errors: try next provider
                     cb.record_failure()
