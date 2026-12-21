@@ -3,7 +3,7 @@ langchain>=0.3.0
 langchain-core>=0.3.0
 langchain-groq>=0.2.0
 langchain-community>=0.2.0
-langgraph>=0.2.0
+langgraph
 pydantic>=2.9.0
 pydantic-settings>=2.0.0
 fastapi>=0.115.0
