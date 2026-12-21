@@ -124,6 +124,9 @@ class DatabaseManager:
             url = url.replace("mysql://", "mysql+pymysql://", 1)
 
         is_sqlite = url.startswith("sqlite")
+        if is_sqlite and url.startswith("sqlite:///") and ":memory:" not in url:
+            sqlite_path = Path(url.replace("sqlite:///", "", 1))
+            sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         connect_args = {"check_same_thread": False} if is_sqlite else {}
         engine_kwargs = {"connect_args": connect_args, "pool_pre_ping": True}
         if not is_sqlite:

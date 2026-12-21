@@ -5,6 +5,12 @@ __pycache__
 node_modules
 .next
 .env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+.forgeai_jwt_secret
+*.forgeai_jwt_secret
 *.ipynb
 demo.txt
 main_notebook.ipynb

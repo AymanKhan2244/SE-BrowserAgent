@@ -8,7 +8,7 @@ Loaded from environment variables with .env file support.
 from pathlib import Path
 from typing import List
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import Field, field_validator
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # ── Security & OAuth 2.0 / OIDC ──
     forgeai_api_key: str = Field(default="", alias="FORGEAI_API_KEY")
     jwt_secret: str = Field(default="", alias="JWT_SECRET")
-    jwt_secret_file: Path = Field(default=_PROJECT_ROOT / ".forgeai_jwt_secret", alias="JWT_SECRET_FILE")
+    jwt_secret_file: Path = Field(default=_PROJECT_ROOT / "data" / ".forgeai_jwt_secret", alias="JWT_SECRET_FILE")
     jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
     jwt_expiry_minutes: int = Field(default=1440, alias="JWT_EXPIRY_MINUTES")
     cookie_secure: bool = Field(default=False, alias="COOKIE_SECURE")
@@ -48,7 +48,7 @@ class Settings(BaseSettings):
 
     # ── Database ──
     database_url: str = Field(
-        default=f"sqlite:///{(_PROJECT_ROOT / 'forgeai.db').as_posix()}",
+        default=f"sqlite:///{(_PROJECT_ROOT / 'data' / 'forgeai.db').as_posix()}",
         alias="DATABASE_URL",
     )
 
@@ -99,6 +99,15 @@ class Settings(BaseSettings):
     otel_endpoint: str = Field(default="", alias="OTEL_EXPORTER_OTLP_ENDPOINT")
     langsmith_api_key: str = Field(default="", alias="LANGSMITH_API_KEY")
     langsmith_project: str = Field(default="forgeai", alias="LANGSMITH_PROJECT")
+
+    @field_validator("debug", mode="before")
+    @classmethod
+    def _coerce_debug(cls, v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            return v.strip().lower() in ("1", "true", "yes", "on", "debug")
+        return bool(v)
 
     @property
     def effective_nvidia_keys(self) -> dict:
