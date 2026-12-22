@@ -149,6 +149,7 @@ class LLMProviderManager:
             )
         elif "openai" in provider.name.lower():
             try:
+                # pyrefly: ignore[missing-import]
                 from langchain_openai import ChatOpenAI
                 llm = ChatOpenAI(
                     model=provider.model,
@@ -159,6 +160,7 @@ class LLMProviderManager:
                 raise RuntimeError("langchain-openai not installed")
         elif "anthropic" in provider.name.lower():
             try:
+                # pyrefly: ignore[missing-import]
                 from langchain_anthropic import ChatAnthropic
                 llm = ChatAnthropic(
                     model=provider.model,
@@ -169,6 +171,7 @@ class LLMProviderManager:
                 raise RuntimeError("langchain-anthropic not installed")
         elif "google" in provider.name.lower():
             try:
+                # pyrefly: ignore[missing-import]
                 from langchain_google_genai import ChatGoogleGenerativeAI
                 llm = ChatGoogleGenerativeAI(
                     model=provider.model,
