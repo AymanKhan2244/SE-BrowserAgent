@@ -353,18 +353,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Serve Next.js static assets if present
+# Serve Next.js static export assets (prefer frontend/out/_next over .next)
 _FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-_STATIC_DIR = _FRONTEND_DIR / ".next" / "static"
+_STATIC_DIR = _FRONTEND_DIR / "out" / "_next" / "static"
 if not _STATIC_DIR.exists():
-    _STATIC_DIR = _FRONTEND_DIR / "out" / "_next" / "static"
+    _STATIC_DIR = _FRONTEND_DIR / ".next" / "static"
 
 if _STATIC_DIR.exists():
     app.mount("/_next/static", StaticFiles(directory=str(_STATIC_DIR)), name="next_static_assets")
 
-_NEXT_ROOT = _FRONTEND_DIR / ".next"
+_NEXT_ROOT = _FRONTEND_DIR / "out" / "_next"
 if not _NEXT_ROOT.exists():
-    _NEXT_ROOT = _FRONTEND_DIR / "out" / "_next"
+    _NEXT_ROOT = _FRONTEND_DIR / ".next"
 if _NEXT_ROOT.exists():
     app.mount("/_next", StaticFiles(directory=str(_NEXT_ROOT)), name="next_root_assets")
 
