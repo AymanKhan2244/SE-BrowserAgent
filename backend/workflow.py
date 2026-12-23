@@ -635,9 +635,41 @@ async def auth_logout(request: Request):
 
 @app.get("/api/metrics")
 async def get_metrics(request: Request):
-    """Prometheus-style application metrics."""
+    """JSON application and database metrics."""
     await verify_api_key(request)
-    return metrics.to_dict()
+    data = metrics.to_dict()
+    data["database"] = db.health_check()
+    return data
+
+
+@app.get("/metrics")
+async def prometheus_metrics():
+    """Prometheus text exposition endpoint scraped by Prometheus/Grafana."""
+    lines = [
+        "# HELP forgeai_pipeline_runs_total Total pipeline executions",
+        "# TYPE forgeai_pipeline_runs_total counter",
+        f"forgeai_pipeline_runs_total {metrics.pipeline_runs.value()}",
+        "# HELP forgeai_pipeline_errors_total Total pipeline errors",
+        "# TYPE forgeai_pipeline_errors_total counter",
+        f"forgeai_pipeline_errors_total {metrics.pipeline_errors.value()}",
+        "# HELP forgeai_pipeline_duration_seconds_avg Average pipeline duration in seconds",
+        "# TYPE forgeai_pipeline_duration_seconds_avg gauge",
+        f"forgeai_pipeline_duration_seconds_avg {metrics.pipeline_duration.avg:.4f}",
+        "# HELP forgeai_llm_requests_total Total LLM API requests",
+        "# TYPE forgeai_llm_requests_total counter",
+        f"forgeai_llm_requests_total {metrics.llm_requests.value()}",
+        "# HELP forgeai_llm_errors_total Total LLM API errors",
+        "# TYPE forgeai_llm_errors_total counter",
+        f"forgeai_llm_errors_total {metrics.llm_errors.value()}",
+        "# HELP forgeai_sandbox_runs_total Total sandbox executions",
+        "# TYPE forgeai_sandbox_runs_total counter",
+        f"forgeai_sandbox_runs_total {metrics.sandbox_runs.value()}",
+        "# HELP forgeai_active_previews Currently active preview instances",
+        "# TYPE forgeai_active_previews gauge",
+        f"forgeai_active_previews {len([r for r in registry.values() if r.is_alive])}",
+    ]
+    lines.extend(db.prometheus_metrics())
+    return Response(content="\n".join(lines) + "\n", media_type="text/plain; version=0.0.4; charset=utf-8")
 
 def _check_project_owner(project_id: str, user) -> Optional[Dict[str, Any]]:
     """Return DB project record if accessible, or raise 403 if owned by another user."""

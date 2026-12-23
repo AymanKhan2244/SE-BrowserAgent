@@ -1,0 +1,140 @@
+services:
+  # ── ForgeAI Application ──
+  forgeai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-forgeai}:${POSTGRES_PASSWORD:-forgeai-dev-password}@postgres:5432/${POSTGRES_DB:-forgeai}
+      - JWT_SECRET_FILE=/app/data/.forgeai_jwt_secret
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-forgeai-dev-redis}@redis:6379/0
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
+      - NVIDIA_API_KEY1=${NVIDIA_API_KEY1:-}
+      - NVIDIA_API_KEY2=${NVIDIA_API_KEY2:-}
+      - NVIDIA_API_KEY3=${NVIDIA_API_KEY3:-}
+      - NVIDIA_API_KEY4=${NVIDIA_API_KEY4:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_API_KEY1=${GROQ_API_KEY1:-}
+      - GROQ_API_KEY2=${GROQ_API_KEY2:-}
+      - GROQ_API_KEY3=${GROQ_API_KEY3:-}
+      - GROQ_API_KEY4=${GROQ_API_KEY4:-}
+      - FORGEAI_API_KEY=${FORGEAI_API_KEY:-}
+      - JWT_SECRET=${JWT_SECRET:-}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - SANDBOX_ENABLED=${SANDBOX_ENABLED:-true}
+      - SANDBOX_FAIL_CLOSED=${SANDBOX_FAIL_CLOSED:-false}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - generated_projects:/app/generated_projects
+      - forgeai_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  # ── PostgreSQL Primary Database ──
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-forgeai}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-forgeai-dev-password}
+      - POSTGRES_DB=${POSTGRES_DB:-forgeai}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-forgeai} -d ${POSTGRES_DB:-forgeai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── PostgreSQL Metrics Exporter (for Prometheus & Grafana) ──
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${POSTGRES_USER:-forgeai}:${POSTGRES_PASSWORD:-forgeai-dev-password}@postgres:5432/${POSTGRES_DB:-forgeai}?sslmode=disable
+    ports:
+      - "9187:9187"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── Prometheus (Metrics Scraper & TSDB) ──
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+    depends_on:
+      - postgres-exporter
+    restart: unless-stopped
+
+  # ── Grafana (Database Monitoring Dashboards) ──
+  grafana:
+    image: grafana/grafana:11.4.0
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # ── Redis (State Persistence & Rate Limiting) ──
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    command: ["sh", "-c", "redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass \"$REDIS_PASSWORD\""]
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-forgeai-dev-redis}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  generated_projects:
+    driver: local
+  forgeai_data:
+    driver: local
+  postgres_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+  redis_data:
+    driver: local
