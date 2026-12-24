@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import random as _rand
+import re
 import re as _re
 import shlex
 import subprocess
@@ -87,8 +88,6 @@ llm_groq_fallback = (
 # ── LLM setup ──────────────────────────────────────────────────────────────────
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
-import re
-import shlex
 
 
 ALLOWED_INSTALL_PREFIXES = (
@@ -680,11 +679,6 @@ STRICT RULES
 """
 )
 
-import concurrent.futures
-import time as _time
-import re as _re
-
-
 def _strip_markdown_fences(content: str) -> str:
     """Remove markdown code fences from LLM output, handling various formats."""
     content = content.strip()
@@ -803,8 +797,6 @@ def debugger_agent(generated_files: List[GeneratedFile], errors: str = None) -> 
 # ══════════════════════════════════════════════════════════════════════════════
 # Agent 5 – Terminal Agent (install deps + compile check)
 # ══════════════════════════════════════════════════════════════════════════════
-
-import subprocess
 
 def terminal_agent(project_path: str, install_command: str) -> dict:
     """
