@@ -78,18 +78,33 @@ class TestDatabaseAndDeleteAPI:
         assert db.list_projects() == []
 
     def test_delete_project_endpoint(self):
+        from backend.auth import create_token
+        from backend.workflow import auth
+
         client = TestClient(app)
         slug = "temp-delete-check"
         proj_dir = OUTPUT_BASE / slug
         proj_dir.mkdir(parents=True, exist_ok=True)
         (proj_dir / "main.py").write_text("print('ok')", encoding="utf-8")
+        token = create_token(
+            user_id="test-admin",
+            email="admin@test.local",
+            roles=["user", "admin"],
+            secret=auth.get_token_secret(),
+        )
+        headers = {"Authorization": f"Bearer {token}"}
 
-        res_list = client.get("/api/forge/projects")
-        assert slug in [p["id"] for p in res_list.json()["projects"]]
+        try:
+            res_list = client.get("/api/forge/projects")
+            assert slug in [p["id"] for p in res_list.json()["projects"]]
 
-        res_del = client.delete(f"/api/forge/projects/{slug}")
-        assert res_del.status_code == 200
-        assert not proj_dir.exists()
+            res_del = client.delete(f"/api/forge/projects/{slug}", headers=headers)
+            assert res_del.status_code == 200
+            assert not proj_dir.exists()
+        finally:
+            import shutil
+            if proj_dir.exists():
+                shutil.rmtree(proj_dir, ignore_errors=True)
 
     def test_mysql_url_normalization(self):
         db = DatabaseManager("mysql://user:pass@localhost:3306/forgeai")

@@ -79,24 +79,39 @@ class TestOIDCAndAuthEndpoints:
 
 class TestProjectDeleteAPI:
     def test_delete_project_from_disk_and_db(self, tmp_path):
+        from backend.auth import create_token
+        from backend.workflow import auth
+
         client = TestClient(app)
         slug = "test-delete-proj-temp"
         proj_dir = OUTPUT_BASE / slug
         proj_dir.mkdir(parents=True, exist_ok=True)
         (proj_dir / "main.py").write_text("print('bye')", encoding="utf-8")
+        token = create_token(
+            user_id="test-admin",
+            email="admin@test.local",
+            roles=["user", "admin"],
+            secret=auth.get_token_secret(),
+        )
+        headers = {"Authorization": f"Bearer {token}"}
 
-        # Ensure it appears in projects list
-        res_list = client.get("/api/forge/projects")
-        assert res_list.status_code == 200
-        ids = [p["id"] for p in res_list.json()["projects"]]
-        assert slug in ids
+        try:
+            # Ensure it appears in projects list
+            res_list = client.get("/api/forge/projects")
+            assert res_list.status_code == 200
+            ids = [p["id"] for p in res_list.json()["projects"]]
+            assert slug in ids
 
-        # Delete it
-        res_del = client.delete(f"/api/forge/projects/{slug}")
-        assert res_del.status_code == 200
-        assert res_del.json()["status"] == "deleted"
-        assert not proj_dir.exists()
+            # Delete it (authenticated)
+            res_del = client.delete(f"/api/forge/projects/{slug}", headers=headers)
+            assert res_del.status_code == 200
+            assert res_del.json()["status"] == "deleted"
+            assert not proj_dir.exists()
 
-        # Deleting again returns 404
-        res_del_again = client.delete(f"/api/forge/projects/{slug}")
-        assert res_del_again.status_code == 404
+            # Deleting again returns 404
+            res_del_again = client.delete(f"/api/forge/projects/{slug}", headers=headers)
+            assert res_del_again.status_code == 404
+        finally:
+            import shutil
+            if proj_dir.exists():
+                shutil.rmtree(proj_dir, ignore_errors=True)
