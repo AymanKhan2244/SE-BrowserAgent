@@ -163,17 +163,65 @@ class DatabaseManager:
         try:
             with self.SessionLocal() as db:
                 count = db.query(ProjectModel).count()
-            return {
+                users_count = db.query(UserModel).count()
+                files_count = db.query(ProjectFileModel).count()
+            info: Dict[str, Any] = {
                 "status": "connected",
                 "dialect": self.engine.dialect.name,
                 "projects_count": count,
+                "users_count": users_count,
+                "files_count": files_count,
             }
+            pool = self.engine.pool
+            if hasattr(pool, "checkedout"):
+                info["pool"] = {
+                    "size": pool.size(),
+                    "checked_in": pool.checkedin(),
+                    "checked_out": pool.checkedout(),
+                    "overflow": pool.overflow(),
+                }
+            return info
         except Exception as exc:
             return {
                 "status": "error",
                 "dialect": self.engine.dialect.name,
                 "error": str(exc),
             }
+
+    def prometheus_metrics(self) -> List[str]:
+        """Return Prometheus exposition lines for database pool & table metrics."""
+        dialect = self.engine.dialect.name
+        lines = [
+            "# HELP forgeai_db_up Database connectivity status (1=up, 0=down)",
+            "# TYPE forgeai_db_up gauge",
+        ]
+        try:
+            with self.SessionLocal() as db:
+                users_c = db.query(UserModel).count()
+                projects_c = db.query(ProjectModel).count()
+                files_c = db.query(ProjectFileModel).count()
+            lines.append(f'forgeai_db_up{{dialect="{dialect}"}} 1')
+            lines.extend([
+                "# HELP forgeai_db_rows_total Total rows per core ForgeAI table",
+                "# TYPE forgeai_db_rows_total gauge",
+                f'forgeai_db_rows_total{{table="users",dialect="{dialect}"}} {users_c}',
+                f'forgeai_db_rows_total{{table="projects",dialect="{dialect}"}} {projects_c}',
+                f'forgeai_db_rows_total{{table="project_files",dialect="{dialect}"}} {files_c}',
+            ])
+        except Exception:
+            lines.append(f'forgeai_db_up{{dialect="{dialect}"}} 0')
+
+        pool = self.engine.pool
+        if hasattr(pool, "checkedout"):
+            lines.extend([
+                "# HELP forgeai_db_pool_connections SQLAlchemy pool connections by state",
+                "# TYPE forgeai_db_pool_connections gauge",
+                f'forgeai_db_pool_connections{{state="size"}} {pool.size()}',
+                f'forgeai_db_pool_connections{{state="checked_in"}} {pool.checkedin()}',
+                f'forgeai_db_pool_connections{{state="checked_out"}} {pool.checkedout()}',
+                f'forgeai_db_pool_connections{{state="overflow"}} {pool.overflow()}',
+            ])
+        return lines
 
     # ── User Operations ───────────────────────────────────────────────────────
 

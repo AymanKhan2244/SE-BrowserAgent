@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Todo App</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app-container">
+    <header class="app-header">
+      <h1 class="app-title">Todo List</h1>
+      <p class="app-subtitle">Manage your tasks</p>
+    </header>
+
+    <form class="todo-form" novalidate>
+      <input
+        type="text"
+        class="todo-input"
+        placeholder="What needs to be done?"
+        required
+        maxlength="200"
+        autocomplete="off"
+      >
+      <button type="submit" class="add-button">Add</button>
+    </form>
+
+    <ul class="todo-list" aria-label="Todo items">
+      <!-- Todo items rendered dynamically by the view -->
+    </ul>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
