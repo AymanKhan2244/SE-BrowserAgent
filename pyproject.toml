@@ -21,8 +21,9 @@ dependencies = [
     "slowapi>=0.1.9",
     "langchain-community>=0.2.0",
     "typing-extensions>=4.12.0",
-    "pyjwt>=2.8.0",
+    "pyjwt[crypto]>=2.8.0",
     "sqlalchemy>=2.0.0",
+    "psycopg[binary]>=3.2.0",
     "pymysql>=1.1.0",
     "redis>=5.0.0",
     "pytest>=8.0.0",
@@ -46,6 +47,7 @@ google = ["langchain-google-genai>=1.0.0"]
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: marks integration tests (deselect with '-m not integration')",
 ]
