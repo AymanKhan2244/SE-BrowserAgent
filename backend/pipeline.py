@@ -22,11 +22,18 @@ if _ROOT_DIR not in _sys.path:
     _sys.path.insert(0, _ROOT_DIR)
 
 from backend.browser_agent import browser_agent
-import os
-import sys
-import json
 import argparse
+import concurrent.futures
+import json
 import logging
+import os
+import random as _rand
+import re
+import re as _re
+import shlex
+import subprocess
+import sys
+import time as _time
 import zipfile
 from pathlib import Path
 from typing import List, Dict, Any, Optional
@@ -81,8 +88,6 @@ llm_groq_fallback = (
 # ── LLM setup ──────────────────────────────────────────────────────────────────
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
-import re
-import shlex
 
 
 ALLOWED_INSTALL_PREFIXES = (
@@ -199,7 +204,6 @@ def _is_transient_llm_error(exc: Exception) -> bool:
 
 def _retry_delay_from_error(exc: Exception, attempt: int) -> float:
     """Compute backoff delay in seconds, honoring server retry hints when present."""
-    import random as _rand
     wait_match = _re.search(r"try again in (\d+\.?\d*)", str(exc))
     if wait_match:
         return min(float(wait_match.group(1)) + 1.0, 30.0)
@@ -208,7 +212,9 @@ def _retry_delay_from_error(exc: Exception, attempt: int) -> float:
 
 
 def _invoke_with_fallback(primary_llm: Any, messages_or_inputs: Any, prompt_template: Optional[ChatPromptTemplate] = None, max_attempts: int = 4) -> Any:
-    """Invoke an LLM with exponential backoff on transient errors and automatic fallback."""
+    """Invoke an LLM with exponential backoff on transient errors, metrics, and automatic fallback."""
+    from backend.observability import metrics
+
     candidates = [primary_llm, llm_fallback]
     if llm_groq_fallback is not None:
         candidates.append(llm_groq_fallback)
@@ -216,12 +222,18 @@ def _invoke_with_fallback(primary_llm: Any, messages_or_inputs: Any, prompt_temp
     last_exc: Optional[Exception] = None
     for attempt in range(max_attempts):
         active_llm = candidates[min(attempt, len(candidates) - 1)]
+        start_t = _time.monotonic()
+        metrics.llm_requests.inc()
         try:
             if prompt_template is not None:
-                return (prompt_template | active_llm).invoke(messages_or_inputs)
-            return active_llm.invoke(messages_or_inputs)
+                result = (prompt_template | active_llm).invoke(messages_or_inputs)
+            else:
+                result = active_llm.invoke(messages_or_inputs)
+            metrics.llm_latency.observe(_time.monotonic() - start_t)
+            return result
         except Exception as exc:
             last_exc = exc
+            metrics.llm_errors.inc()
             if attempt < max_attempts - 1 and _is_transient_llm_error(exc):
                 delay = _retry_delay_from_error(exc, attempt)
                 logger.warning(f"     [LLM RETRY {attempt + 1}/{max_attempts}] transient error, backing off {delay:.1f}s: {str(exc)[:160]}")
@@ -230,18 +242,21 @@ def _invoke_with_fallback(primary_llm: Any, messages_or_inputs: Any, prompt_temp
             if attempt < max_attempts - 1:
                 logger.warning(f"     [LLM FALLBACK {attempt + 1}/{max_attempts}] switching provider/model: {str(exc)[:160]}")
                 continue
-    # pyrefly: ignore[bad-raise]
-    raise last_exc
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("LLM invocation failed after all retry attempts")
 
 
 def _invoke_structured(prompt_template: ChatPromptTemplate, llm: Any, schema_cls: Any, inputs: Dict[str, Any]) -> Any:
     """
-    Invoke an LLM and parse a strict Pydantic model without relying on provider-specific
-    `guided_json` payloads (which some NVIDIA NIM endpoints reject with HTTP 400).
+    Invoke an LLM and parse a strict Pydantic model with error-feedback self-correction
+    and metrics tracking, without relying on provider-specific `guided_json` payloads.
     """
+    from backend.observability import metrics
+
     schema_json = json.dumps(schema_cls.model_json_schema(), indent=2)
-    messages = prompt_template.format_messages(**inputs)
-    messages.append(
+    base_messages = prompt_template.format_messages(**inputs)
+    base_messages.append(
         (
             "system",
             "Return ONLY a single valid JSON object matching this JSON Schema. "
@@ -250,23 +265,38 @@ def _invoke_structured(prompt_template: ChatPromptTemplate, llm: Any, schema_cls
         )
     )
 
-    last_exc = None
+    last_exc: Optional[Exception] = None
     candidates = [llm, llm_fallback] + ([llm_groq_fallback] if llm_groq_fallback else [])
+    messages = list(base_messages)
     for attempt in range(4):
         active_llm = candidates[min(attempt, len(candidates) - 1)]
+        start_t = _time.monotonic()
+        metrics.llm_requests.inc()
         try:
             resp = active_llm.invoke(messages)
+            metrics.llm_latency.observe(_time.monotonic() - start_t)
             raw = resp.content if hasattr(resp, "content") else str(resp)
             json_str = _extract_json_object(raw)
             return schema_cls.model_validate_json(json_str)
         except Exception as exc:
             last_exc = exc
+            metrics.llm_errors.inc()
             if attempt < 3 and _is_transient_llm_error(exc):
                 _time.sleep(_retry_delay_from_error(exc, attempt))
                 continue
             logger.warning(f"Structured output parse attempt {attempt + 1} failed: {exc}")
-    # pyrefly: ignore[bad-raise]
-    raise last_exc
+            # Feed validation error back so the next attempt self-corrects accurately
+            if attempt < 3:
+                messages = list(base_messages) + [
+                    (
+                        "user",
+                        f"Your previous output failed JSON schema validation: {str(exc)[:500]}. "
+                        "Return ONLY a corrected valid JSON object matching the schema.",
+                    )
+                ]
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Structured LLM invocation failed after all retry attempts")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -649,11 +679,6 @@ STRICT RULES
 """
 )
 
-import concurrent.futures
-import time as _time
-import re as _re
-
-
 def _strip_markdown_fences(content: str) -> str:
     """Remove markdown code fences from LLM output, handling various formats."""
     content = content.strip()
@@ -772,8 +797,6 @@ def debugger_agent(generated_files: List[GeneratedFile], errors: str = None) -> 
 # ══════════════════════════════════════════════════════════════════════════════
 # Agent 5 – Terminal Agent (install deps + compile check)
 # ══════════════════════════════════════════════════════════════════════════════
-
-import subprocess
 
 def terminal_agent(project_path: str, install_command: str) -> dict:
     """

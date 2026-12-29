@@ -56,20 +56,32 @@ function getStatusPillStyle(status: AgentStatus): string {
   switch (status) {
     case "ACTIVE":
     case "THINKING":
-      return "bg-blue-500/15 text-blue-300 border-blue-400/35";
     case "COMMUNICATING":
-      return "bg-cyan-500/15 text-cyan-300 border-cyan-400/35";
+      return "bg-blue-500/15 text-blue-200 border-blue-400/40";
     case "COMPLETED":
       return "bg-emerald-500/15 text-emerald-300 border-emerald-400/35";
     case "FAILED":
-      return "bg-red-500/15 text-red-300 border-red-400/35";
+      return "bg-rose-500/15 text-rose-300 border-rose-400/40";
     case "PAUSED":
       return "bg-amber-500/15 text-amber-300 border-amber-400/35";
     case "QUEUED":
-      return "bg-white/5 text-zinc-300 border-white/15";
+      return "bg-white/5 text-slate-300 border-white/15";
     default:
-      return "bg-white/5 text-zinc-400 border-white/10";
+      return "bg-white/5 text-slate-400 border-slate-400/20";
   }
+}
+
+function getStatusDisplayLabel(status: AgentStatus): string {
+  if (
+    status === "ACTIVE" ||
+    status === "THINKING" ||
+    status === "COMMUNICATING"
+  ) {
+    return "RUNNING";
+  }
+  if (status === "COMPLETED") return "SUCCESS";
+  if (status === "FAILED") return "ERROR";
+  return status;
 }
 
 function formatPayload(val: any): string {
@@ -129,10 +141,10 @@ export default function AgentInspectorPanel({
                 {state.status === "COMMUNICATING" && (
                   <ArrowRightLeft className="w-2.5 h-2.5" />
                 )}
-                <span>{state.status}</span>
+                <span>{getStatusDisplayLabel(state.status)}</span>
               </span>
             </div>
-            <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+            <p className="text-xs text-slate-300 mt-1 leading-relaxed">
               {meta.description}
             </p>
           </div>

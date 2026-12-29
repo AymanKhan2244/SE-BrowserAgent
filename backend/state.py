@@ -48,12 +48,19 @@ class StateBackend:
 
 
 class RedisBackend(StateBackend):
-    """Redis-backed state storage."""
+    """Redis-backed state storage with tight timeouts and safe error handling."""
 
     def __init__(self, url: str = "redis://localhost:6379/0"):
         if not HAS_REDIS:
             raise RuntimeError("redis package not installed")
-        self._client = redis.from_url(url, decode_responses=True, socket_connect_timeout=2)
+        self._client = redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=1.5,
+            socket_timeout=2.0,
+            retry_on_timeout=True,
+            health_check_interval=30,
+        )
         self._prefix = "forgeai:"
         # Test connection immediately so caller can catch and fallback
         self._client.ping()
@@ -63,21 +70,39 @@ class RedisBackend(StateBackend):
         return f"{self._prefix}{key}"
 
     def get(self, key: str) -> Optional[Dict[str, Any]]:
-        data = self._client.get(self._key(key))
-        return json.loads(data) if data else None
+        try:
+            data = self._client.get(self._key(key))
+            return json.loads(data) if data else None
+        except Exception as exc:
+            logger.warning(f"Redis GET failed for '{key}': {exc}")
+            return None
 
     def set(self, key: str, value: Dict[str, Any], ttl: int = 3600) -> None:
-        self._client.setex(self._key(key), ttl, json.dumps(value, default=str))
+        try:
+            self._client.setex(self._key(key), ttl, json.dumps(value, default=str))
+        except Exception as exc:
+            logger.warning(f"Redis SET failed for '{key}': {exc}")
 
     def delete(self, key: str) -> None:
-        self._client.delete(self._key(key))
+        try:
+            self._client.delete(self._key(key))
+        except Exception as exc:
+            logger.warning(f"Redis DELETE failed for '{key}': {exc}")
 
     def exists(self, key: str) -> bool:
-        return bool(self._client.exists(self._key(key)))
+        try:
+            return bool(self._client.exists(self._key(key)))
+        except Exception as exc:
+            logger.warning(f"Redis EXISTS failed for '{key}': {exc}")
+            return False
 
     def keys(self, pattern: str = "*") -> List[str]:
-        prefix_len = len(self._prefix)
-        return [k[prefix_len:] for k in self._client.scan_iter(match=self._key(pattern), count=100)]
+        try:
+            prefix_len = len(self._prefix)
+            return [k[prefix_len:] for k in self._client.scan_iter(match=self._key(pattern), count=100)]
+        except Exception as exc:
+            logger.warning(f"Redis SCAN failed for '{pattern}': {exc}")
+            return []
 
     def health_check(self) -> Dict[str, Any]:
         try:

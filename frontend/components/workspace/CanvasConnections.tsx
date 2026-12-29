@@ -17,6 +17,7 @@ interface HubLineSpec {
   end: { x: number; y: number };
   gradId: string;
   accentColor: string;
+  markerId: string;
 }
 
 interface PipelineEdgeSpec {
@@ -27,56 +28,69 @@ interface PipelineEdgeSpec {
   labelPos: { x: number; y: number };
   label: string;
   color: string;
+  markerId: string;
 }
 
 const HUB_LINES: HubLineSpec[] = [
   {
     id: "planner",
-    d: "M 580 230 C 670 230, 680 360, 760 360",
-    start: { x: 580, y: 230 },
-    end: { x: 760, y: 360 },
+    // Hub -> Planner
+    d: "M 760 360 C 680 360, 670 230, 580 230",
+    start: { x: 760, y: 360 },
+    end: { x: 580, y: 230 },
     gradId: "blueGlowGrad",
     accentColor: "#4D8EFF",
+    markerId: "arrow-blue",
   },
   {
     id: "architect",
-    d: "M 1520 230 C 1440 230, 1370 360, 1290 360",
-    start: { x: 1520, y: 230 },
-    end: { x: 1290, y: 360 },
+    // Hub -> Architect
+    d: "M 1290 360 C 1370 360, 1440 230, 1520 230",
+    start: { x: 1290, y: 360 },
+    end: { x: 1520, y: 230 },
     gradId: "cyanGlowGrad",
     accentColor: "#22d3ee",
+    markerId: "arrow-cyan",
   },
   {
     id: "coder",
-    d: "M 1580 515 C 1460 515, 1390 440, 1290 440",
-    start: { x: 1580, y: 515 },
-    end: { x: 1290, y: 440 },
+    // Hub -> Coder
+    d: "M 1290 440 C 1390 440, 1460 515, 1580 515",
+    start: { x: 1290, y: 440 },
+    end: { x: 1580, y: 515 },
     gradId: "emeraldGlowGrad",
     accentColor: "#34d399",
+    markerId: "arrow-emerald",
   },
   {
     id: "debugger",
-    d: "M 1380 780 C 1340 700, 1330 570, 1290 520",
-    start: { x: 1380, y: 780 },
-    end: { x: 1290, y: 520 },
+    // Hub -> Debugger
+    d: "M 1290 520 C 1330 570, 1340 700, 1380 780",
+    start: { x: 1290, y: 520 },
+    end: { x: 1380, y: 780 },
     gradId: "violetGlowGrad",
-    accentColor: "#8b5cf6",
+    accentColor: "#a78bfa",
+    markerId: "arrow-violet",
   },
   {
     id: "terminal",
-    d: "M 690 780 C 730 700, 720 570, 760 520",
-    start: { x: 690, y: 780 },
-    end: { x: 760, y: 520 },
+    // Hub -> Terminal
+    d: "M 760 520 C 720 570, 730 700, 690 780",
+    start: { x: 760, y: 520 },
+    end: { x: 690, y: 780 },
     gradId: "amberGlowGrad",
     accentColor: "#f59e0b",
+    markerId: "arrow-amber",
   },
   {
     id: "browser",
+    // Browser -> Hub (returns E2E verification results)
     d: "M 525 515 C 620 515, 680 440, 760 440",
     start: { x: 525, y: 515 },
     end: { x: 760, y: 440 },
     gradId: "roseGlowGrad",
-    accentColor: "#f43f5e",
+    accentColor: "#fb7185",
+    markerId: "arrow-rose",
   },
 ];
 
@@ -88,7 +102,8 @@ const PIPELINE_EDGES: PipelineEdgeSpec[] = [
     d: "M 580 185 C 860 90, 1240 90, 1520 185",
     labelPos: { x: 1050, y: 102 },
     label: "PRD & Tech Spec",
-    color: "#6AD9FF",
+    color: "#22d3ee",
+    markerId: "arrow-cyan",
   },
   {
     id: "edge-architect-coder",
@@ -98,6 +113,7 @@ const PIPELINE_EDGES: PipelineEdgeSpec[] = [
     labelPos: { x: 1795, y: 365 },
     label: "File Manifest",
     color: "#34d399",
+    markerId: "arrow-emerald",
   },
   {
     id: "edge-coder-terminal",
@@ -107,6 +123,7 @@ const PIPELINE_EDGES: PipelineEdgeSpec[] = [
     labelPos: { x: 1125, y: 702 },
     label: "Source Files",
     color: "#f59e0b",
+    markerId: "arrow-amber",
   },
   {
     id: "edge-terminal-debugger",
@@ -116,6 +133,7 @@ const PIPELINE_EDGES: PipelineEdgeSpec[] = [
     labelPos: { x: 1035, y: 904 },
     label: "Compile Errors",
     color: "#a78bfa",
+    markerId: "arrow-violet",
   },
   {
     id: "edge-debugger-terminal",
@@ -125,6 +143,7 @@ const PIPELINE_EDGES: PipelineEdgeSpec[] = [
     labelPos: { x: 1035, y: 760 },
     label: "Patched Files",
     color: "#f59e0b",
+    markerId: "arrow-amber",
   },
   {
     id: "edge-terminal-browser",
@@ -134,6 +153,7 @@ const PIPELINE_EDGES: PipelineEdgeSpec[] = [
     labelPos: { x: 345, y: 665 },
     label: "Build Ready",
     color: "#fb7185",
+    markerId: "arrow-rose",
   },
 ];
 
@@ -154,65 +174,98 @@ export default function CanvasConnections({
     >
       <defs>
         <linearGradient id="blueGlowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#4D8EFF" stopOpacity="0.9" />
-          <stop offset="100%" stopColor="#6AD9FF" stopOpacity="0.5" />
+          <stop offset="0%" stopColor="#4D8EFF" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#6AD9FF" stopOpacity="0.65" />
         </linearGradient>
         <linearGradient id="emeraldGlowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#34d399" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#6ee7b7" stopOpacity="0.4" />
+          <stop offset="0%" stopColor="#34d399" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#6ee7b7" stopOpacity="0.6" />
         </linearGradient>
         <linearGradient id="cyanGlowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#67e8f9" stopOpacity="0.4" />
+          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#67e8f9" stopOpacity="0.6" />
         </linearGradient>
         <linearGradient id="amberGlowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#fbbf24" stopOpacity="0.4" />
+          <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#fbbf24" stopOpacity="0.6" />
         </linearGradient>
         <linearGradient id="violetGlowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#8b5cf6" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#a78bfa" stopOpacity="0.4" />
+          <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#c4b5fd" stopOpacity="0.6" />
         </linearGradient>
         <linearGradient id="roseGlowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#fb7185" stopOpacity="0.4" />
+          <stop offset="0%" stopColor="#fb7185" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#fda4af" stopOpacity="0.6" />
         </linearGradient>
-        <filter id="glowFilter" x="-20%" y="-20%" width="140%" height="140%">
-          <feGaussianBlur stdDeviation="3" result="blur" />
+        <filter id="glowFilter" x="-25%" y="-25%" width="150%" height="150%">
+          <feGaussianBlur stdDeviation="3.2" result="blur" />
           <feComposite in="SourceGraphic" in2="blur" operator="over" />
         </filter>
+
+        {/* Idle / state directional arrowheads */}
         <marker
           id="arrow-muted"
           viewBox="0 0 10 10"
-          refX="8"
+          refX="8.5"
           refY="5"
-          markerWidth="5"
-          markerHeight="5"
+          markerWidth="5.5"
+          markerHeight="5.5"
           orient="auto-start-reverse"
         >
-          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="rgba(255,255,255,0.22)" />
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgba(148, 163, 184, 0.62)" />
         </marker>
         <marker
-          id="arrow-active"
+          id="arrow-selected"
           viewBox="0 0 10 10"
-          refX="8"
+          refX="8.5"
+          refY="5"
+          markerWidth="5.8"
+          markerHeight="5.8"
+          orient="auto-start-reverse"
+        >
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgba(148, 197, 255, 0.85)" />
+        </marker>
+        <marker
+          id="arrow-completed"
+          viewBox="0 0 10 10"
+          refX="8.5"
+          refY="5"
+          markerWidth="5.8"
+          markerHeight="5.8"
+          orient="auto-start-reverse"
+        >
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgba(52, 211, 153, 0.72)" />
+        </marker>
+        <marker
+          id="arrow-error"
+          viewBox="0 0 10 10"
+          refX="8.5"
           refY="5"
           markerWidth="6"
           markerHeight="6"
           orient="auto-start-reverse"
         >
-          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#6AD9FF" />
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#fb7185" />
         </marker>
-        <marker
-          id="arrow-completed"
-          viewBox="0 0 10 10"
-          refX="8"
-          refY="5"
-          markerWidth="5"
-          markerHeight="5"
-          orient="auto-start-reverse"
-        >
-          <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="rgba(52, 211, 153, 0.55)" />
+
+        {/* Per-agent accent arrowheads for active transfers */}
+        <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#4D8EFF" />
+        </marker>
+        <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#22d3ee" />
+        </marker>
+        <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#34d399" />
+        </marker>
+        <marker id="arrow-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a78bfa" />
+        </marker>
+        <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f59e0b" />
+        </marker>
+        <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#fb7185" />
         </marker>
       </defs>
 
@@ -221,27 +274,32 @@ export default function CanvasConnections({
         const fromStatus = agents[edge.from].status;
         const toStatus = agents[edge.to].status;
         const isTransferring =
-          isRunning &&
-          activeTransfer?.from === edge.from &&
-          activeTransfer?.to === edge.to;
+          activeTransfer?.from === edge.from && activeTransfer?.to === edge.to;
         const isCompletedPath =
           fromStatus === "COMPLETED" &&
           (toStatus === "COMPLETED" || isActiveStatus(toStatus));
+        const isErrorPath = fromStatus === "FAILED" && edge.to === "debugger";
         const isSelectedPath =
           selectedAgentId === edge.from || selectedAgentId === edge.to;
 
         const stroke = isTransferring
           ? edge.color
+          : isErrorPath
+          ? "rgba(251, 113, 133, 0.58)"
           : isCompletedPath
-          ? "rgba(52, 211, 153, 0.35)"
+          ? "rgba(52, 211, 153, 0.5)"
           : isSelectedPath
-          ? "rgba(106, 217, 255, 0.32)"
-          : "rgba(255, 255, 255, 0.08)";
+          ? "rgba(147, 197, 253, 0.58)"
+          : "rgba(148, 163, 184, 0.35)";
 
         const markerEnd = isTransferring
-          ? "url(#arrow-active)"
+          ? `url(#${edge.markerId})`
+          : isErrorPath
+          ? "url(#arrow-error)"
           : isCompletedPath
           ? "url(#arrow-completed)"
+          : isSelectedPath
+          ? "url(#arrow-selected)"
           : "url(#arrow-muted)";
 
         return (
@@ -251,31 +309,31 @@ export default function CanvasConnections({
               d={edge.d}
               fill="none"
               stroke={stroke}
-              strokeWidth={isTransferring ? 2.5 : isSelectedPath ? 1.8 : 1.2}
-              strokeDasharray={isTransferring ? undefined : "4 5"}
+              strokeWidth={isTransferring ? 2.6 : isSelectedPath ? 2 : 1.5}
+              strokeDasharray={isTransferring ? undefined : "6 5"}
               className={isTransferring ? "connector-transfer" : ""}
               markerEnd={markerEnd}
               filter={isTransferring ? "url(#glowFilter)" : undefined}
             />
 
-            {/* Real-time transfer particle ONLY when an actual handoff is happening */}
+            {/* Real-time transfer particle & label during an active handoff */}
             {isTransferring && (
               <>
                 <circle r="4.5" fill={edge.color} filter="url(#glowFilter)">
-                  <animateMotion dur="1.1s" repeatCount="indefinite">
+                  <animateMotion dur="1.05s" repeatCount="indefinite">
                     <mpath href={`#${edge.id}`} />
                   </animateMotion>
                 </circle>
                 <g transform={`translate(${edge.labelPos.x}, ${edge.labelPos.y})`}>
                   <rect
-                    x="-56"
+                    x="-58"
                     y="-12"
-                    width="112"
+                    width="116"
                     height="24"
                     rx="12"
                     fill="#0D111A"
                     stroke={edge.color}
-                    strokeOpacity="0.65"
+                    strokeOpacity="0.78"
                     strokeWidth="1"
                   />
                   <text
@@ -294,64 +352,82 @@ export default function CanvasConnections({
         );
       })}
 
-      {/* 2. Hub-and-Spoke Command Connections (Central Panel <-> Agents) */}
+      {/* 2. Hub-and-Spoke Command Connections (Central Hub <-> Agents) */}
       {HUB_LINES.map((line) => {
         const status = agents[line.id].status;
-        const active = isRunning && isActiveStatus(status);
+        const active =
+          isActiveStatus(status) ||
+          activeTransfer?.from === line.id ||
+          activeTransfer?.to === line.id;
         const completed = status === "COMPLETED";
         const failed = status === "FAILED";
         const selected = selectedAgentId === line.id;
 
         const stroke = active
-          ? `url(#${line.gradId})`
-          : failed
-          ? "rgba(239, 68, 68, 0.65)"
-          : completed
           ? line.accentColor
+          : failed
+          ? "rgba(251, 113, 133, 0.68)"
+          : completed
+          ? "rgba(52, 211, 153, 0.52)"
           : selected
-          ? "rgba(255, 255, 255, 0.35)"
-          : "rgba(255, 255, 255, 0.12)";
+          ? "rgba(147, 197, 253, 0.62)"
+          : "rgba(148, 163, 184, 0.35)";
 
-        const strokeOpacity = completed && !selected ? 0.55 : 1;
+        const markerEnd = active
+          ? `url(#${line.markerId})`
+          : failed
+          ? "url(#arrow-error)"
+          : completed
+          ? "url(#arrow-completed)"
+          : selected
+          ? "url(#arrow-selected)"
+          : "url(#arrow-muted)";
 
         return (
           <g key={line.id}>
+            {/* Subtle base rail underneath active animated dash for depth */}
+            {active && (
+              <path
+                d={line.d}
+                fill="none"
+                stroke={line.accentColor}
+                strokeOpacity="0.22"
+                strokeWidth="4.5"
+              />
+            )}
+
             <path
               id={`hub-${line.id}`}
               d={line.d}
               fill="none"
-              className={active ? "connector-pulse" : ""}
+              className={active ? "connector-transfer" : ""}
               stroke={stroke}
-              strokeOpacity={strokeOpacity}
-              strokeWidth={active ? 3 : selected ? 2.4 : 1.6}
+              strokeWidth={active ? 2.6 : selected ? 2.1 : 1.65}
+              markerEnd={markerEnd}
               filter={active ? "url(#glowFilter)" : undefined}
             />
+
             {active && (
-              <circle r="3.5" fill={line.accentColor} filter="url(#glowFilter)">
-                <animateMotion dur="1.4s" repeatCount="indefinite">
+              <circle r="3.8" fill={line.accentColor} filter="url(#glowFilter)">
+                <animateMotion dur="1.3s" repeatCount="indefinite">
                   <mpath href={`#hub-${line.id}`} />
                 </animateMotion>
               </circle>
             )}
+
+            {/* Origin anchor dot */}
             <circle
               cx={line.start.x}
               cy={line.start.y}
-              r={selected || active ? 4.5 : 3.5}
-              fill={failed ? "#ef4444" : line.accentColor}
-              fillOpacity={status === "IDLE" && !selected ? 0.5 : 1}
-            />
-            <circle
-              cx={line.end.x}
-              cy={line.end.y}
-              r="4"
+              r={selected || active ? 4.2 : 3.2}
               fill={
-                active
-                  ? "#6AD9FF"
-                  : failed
-                  ? "#ef4444"
-                  : completed
+                failed
+                  ? "#fb7185"
+                  : active
                   ? line.accentColor
-                  : "rgba(255,255,255,0.35)"
+                  : completed
+                  ? "#34d399"
+                  : "rgba(148, 163, 184, 0.68)"
               }
             />
           </g>

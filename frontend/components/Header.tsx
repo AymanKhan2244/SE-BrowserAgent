@@ -115,10 +115,10 @@ export default function Header({
 
         <button
           onClick={handleSaveClick}
-          className="h-8 md:h-9 px-3.5 md:px-5 rounded-full bg-white/95 hover:bg-white text-[#090C12] font-semibold text-xs flex items-center gap-1.5 shadow-[0_4px_25px_rgba(255,255,255,0.35),inset_0_1px_1px_rgba(255,255,255,0.8)] transition-all active:scale-95"
+          className="h-8 md:h-9 px-3.5 md:px-5 rounded-full bg-white/5 border border-white/10 text-slate-200 hover:bg-white/10 hover:text-white font-medium text-xs flex items-center gap-1.5 backdrop-blur-xl transition-all active:scale-95"
           title="Save Project Snapshot"
         >
-          <Download className="w-3.5 h-3.5 text-[#090C12] stroke-[2.5]" />
+          <Download className="w-3.5 h-3.5 text-slate-200 stroke-[2]" />
           <span>{copied ? "Saved!" : "Save"}</span>
         </button>
 

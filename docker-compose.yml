@@ -55,7 +55,11 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-forgeai-dev-password}
       - POSTGRES_DB=${POSTGRES_DB:-forgeai}
     ports:
+<<<<<<< HEAD
       - "${POSTGRES_PORT:-5432}:5432"
+=======
+      - "${POSTGRES_PORT:-5433}:5432"
+>>>>>>> testinh
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -65,7 +69,11 @@ services:
       retries: 5
     restart: unless-stopped
 
+<<<<<<< HEAD
   # ── PostgreSQL Metrics Exporter (for Prometheus & Grafana) ──
+=======
+  # ── PostgreSQL Metrics Exporter ──
+>>>>>>> testinh
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:v0.16.0
     environment:
@@ -77,11 +85,19 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+<<<<<<< HEAD
   # ── Prometheus (Metrics Scraper & TSDB) ──
   prometheus:
     image: prom/prometheus:v2.55.1
     ports:
       - "${PROMETHEUS_PORT:-9090}:9090"
+=======
+  # ── Prometheus ──
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "${PROMETHEUS_PORT:-9091}:9090"
+>>>>>>> testinh
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -93,7 +109,11 @@ services:
       - postgres-exporter
     restart: unless-stopped
 
+<<<<<<< HEAD
   # ── Grafana (Database Monitoring Dashboards) ──
+=======
+  # ── Grafana ──
+>>>>>>> testinh
   grafana:
     image: grafana/grafana:11.4.0
     ports:
@@ -110,16 +130,28 @@ services:
       - prometheus
     restart: unless-stopped
 
+<<<<<<< HEAD
   # ── Redis (State Persistence & Rate Limiting) ──
+=======
+  # ── Redis ──
+>>>>>>> testinh
   redis:
     image: redis:7-alpine
     volumes:
       - redis_data:/data
+<<<<<<< HEAD
     command: ["sh", "-c", "redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass \"$REDIS_PASSWORD\""]
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-forgeai-dev-redis}
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+=======
+    command: ["sh", "-c", "redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-forgeai-dev-redis}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+>>>>>>> testinh
       interval: 10s
       timeout: 5s
       retries: 5
