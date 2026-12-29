@@ -628,6 +628,79 @@ function WorkspaceCanvas() {
     setIsPanning(false);
   };
 
+  const handleTriggerDebugger = useCallback(
+    (failedAgentId: AgentId) => {
+      const failedAgent = agents[failedAgentId];
+      const failedMeta = AGENT_METADATA[failedAgentId];
+      const errMsg =
+        failedAgent?.error ||
+        failedAgent?.currentTask ||
+        "Execution error detected";
+
+      const transferLabel =
+        failedAgentId === "terminal"
+          ? "Compile Errors"
+          : `${failedMeta.shortName} Error`;
+
+      setActiveTransfer({
+        from: failedAgentId,
+        to: "debugger",
+        label: transferLabel,
+        startedAt: Date.now(),
+      });
+      if (transferTimeoutRef.current) clearTimeout(transferTimeoutRef.current);
+      transferTimeoutRef.current = setTimeout(() => {
+        setActiveTransfer((curr) => (curr?.to === "debugger" ? null : curr));
+      }, 3200);
+
+      setAgents((prev) => {
+        const dbg = prev.debugger;
+        const nextLogs = [
+          ...dbg.logs,
+          `[DEBUGGER] Invoked for ${failedMeta.name} failure`,
+          `[DEBUGGER] Context: ${errMsg}`,
+        ];
+        return {
+          ...prev,
+          debugger: {
+            ...dbg,
+            status: "ACTIVE",
+            startedAt: Date.now(),
+            currentTask: `Analyzing error from ${failedMeta.shortName}...`,
+            inputReceived: {
+              source_agent: failedAgentId,
+              error: errMsg,
+              recent_logs: failedAgent?.logs.slice(-15) || [],
+            },
+            logs: nextLogs,
+            error: undefined,
+          },
+        };
+      });
+
+      setTerminalLogs((prev) => [
+        ...prev,
+        `[DEBUGGER] Triggered from ${failedMeta.name} error: ${errMsg}`,
+      ]);
+      pushEvent(
+        "transfer",
+        `${failedMeta.shortName} → Debugger: ${errMsg}`,
+        "debugger"
+      );
+      setCurrentStepText(
+        `Debugger Agent analyzing error from ${failedMeta.name}...`
+      );
+      setSelectedAgentId("debugger");
+
+      if (!isRunning) {
+        setPrompt(
+          `Debug and fix the ${failedMeta.name} error: ${errMsg}`.slice(0, 500)
+        );
+      }
+    },
+    [agents, isRunning, pushEvent]
+  );
+
   const completedAgentsCount = AGENT_ORDER.filter(
     (id) => agents[id].status === "COMPLETED"
   ).length;
@@ -635,6 +708,9 @@ function WorkspaceCanvas() {
     const s = agents[id].status;
     return s === "ACTIVE" || s === "THINKING" || s === "COMMUNICATING";
   }).length;
+  const failedAgentsCount = AGENT_ORDER.filter(
+    (id) => agents[id].status === "FAILED"
+  ).length;
 
   const commandPanel = (
     <>
@@ -642,23 +718,33 @@ function WorkspaceCanvas() {
       <div className="flex justify-center mb-[-12px] relative z-30">
         <div
           className={`px-3.5 py-0.5 rounded-full glass-pill text-[11px] font-medium shadow-md flex items-center gap-2 ${
-            isRunning ? "text-blue-200 border-blue-400/40" : "text-zinc-300"
+            activeAgentCount > 0 || isRunning
+              ? "text-blue-200 border-blue-400/40"
+              : failedAgentsCount > 0
+              ? "text-rose-200 border-rose-400/35"
+              : "text-slate-300"
           }`}
         >
           <span
             className={`w-1.5 h-1.5 rounded-full ${
-              isRunning
+              activeAgentCount > 0 || isRunning
                 ? "bg-blue-400 animate-pulse shadow-[0_0_8px_#60a5fa]"
+                : failedAgentsCount > 0
+                ? "bg-rose-400 shadow-[0_0_8px_#fb7185]"
                 : pipelineComplete
                 ? "bg-emerald-400"
-                : "bg-zinc-500"
+                : "bg-slate-400"
             }`}
           />
           <span>
-            {isRunning
-              ? `${activeAgentCount} executing • ${completedAgentsCount}/6 complete`
+            {activeAgentCount > 0 || isRunning
+              ? `${completedAgentsCount}/6 done · ${activeAgentCount} running${
+                  failedAgentsCount > 0 ? ` · ${failedAgentsCount} error` : ""
+                }`
+              : failedAgentsCount > 0
+              ? `${completedAgentsCount}/6 done · ${failedAgentsCount} error`
               : pipelineComplete
-              ? `6 agents ready • ${completedAgentsCount}/6 complete`
+              ? `${completedAgentsCount}/6 done · ready`
               : "6 agents standby"}
           </span>
         </div>
@@ -684,7 +770,7 @@ function WorkspaceCanvas() {
           disabled={isRunning}
           rows={3}
           placeholder="Describe the application or system to engineer... (Enter to dispatch)"
-          className={`w-full bg-transparent border-0 text-[14px] md:text-[14.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-0 resize-none font-normal ${
+          className={`w-full bg-transparent border-0 text-[14px] md:text-[14.5px] leading-relaxed text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-0 resize-none font-normal ${
             isRunning ? "opacity-75 cursor-not-allowed" : ""
           }`}
         />
@@ -720,7 +806,7 @@ function WorkspaceCanvas() {
               <span className="truncate">Complete — {files.length} files</span>
             </span>
           ) : (
-            <span className="text-zinc-300 font-normal truncate min-w-0">
+            <span className="text-slate-300 font-normal truncate min-w-0">
               {currentStepText}
             </span>
           )}
@@ -897,9 +983,9 @@ function WorkspaceCanvas() {
         <div className="w-full interactive-card">{commandPanel}</div>
 
         <div className="pt-1">
-          <div className="flex items-center justify-between px-1 mb-2.5 text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+          <div className="flex items-center justify-between px-1 mb-2.5 text-[11px] font-mono uppercase tracking-wider text-slate-300">
             <span>Agent Pipeline ({completedAgentsCount}/6)</span>
-            <span className="text-zinc-500">Tap card to inspect</span>
+            <span className="text-slate-400">Tap card to inspect</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {AGENT_ORDER.map((id) => (
@@ -912,6 +998,7 @@ function WorkspaceCanvas() {
                 onSelect={(agentId) =>
                   setSelectedAgentId((curr) => (curr === agentId ? null : agentId))
                 }
+                onTriggerDebugger={handleTriggerDebugger}
                 filesCount={files.length}
               />
             ))}
@@ -947,6 +1034,7 @@ function WorkspaceCanvas() {
             onSelect={(agentId) =>
               setSelectedAgentId((curr) => (curr === agentId ? null : agentId))
             }
+            onTriggerDebugger={handleTriggerDebugger}
             filesCount={files.length}
           />
         ))}
