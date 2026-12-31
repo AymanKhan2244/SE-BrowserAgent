@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     sandbox_cpu_limit: float = Field(default=1.0, alias="SANDBOX_CPU_LIMIT")
     sandbox_timeout: int = Field(default=120, alias="SANDBOX_TIMEOUT")
     sandbox_network_disabled: bool = Field(default=False, alias="SANDBOX_NETWORK_DISABLED")
+    browser_test_use_venv: bool = Field(default=True, alias="BROWSER_TEST_USE_VENV")
+    browser_test_venv_timeout: int = Field(default=120, alias="BROWSER_TEST_VENV_TIMEOUT")
 
     # ── Paths ──
     output_base: Path = Field(default=_PROJECT_ROOT / "generated_projects", alias="OUTPUT_BASE")
